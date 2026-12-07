@@ -33,6 +33,15 @@ media player) and blocks the ColorOS shade, so there is only ever one shade, inc
 - Fail-safe: the ColorOS shade is blocked with a token tied to the PixelShade process. If the app stops
   or crashes, the original shade comes back automatically.
 
+## Install
+
+1. Download the latest `PixelShade-x.y.apk` from [Releases](https://github.com/FelixClements/pixelshade/releases)
+   and install it (allow installing from your browser / file manager when asked).
+2. Follow [Setup](#setup) below.
+
+Release APKs are signed with the same key, so newer versions install over older ones and keep your settings.
+If you built PixelShade yourself before, uninstall that build first.
+
 ## Requirements
 
 - Android 15+ (minSdk 35).
@@ -47,6 +56,9 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Needs JDK 17+ and the Android SDK (set `sdk.dir` in `local.properties` or `ANDROID_HOME`).
+
+To sign release builds, add `release.signing=/path/to/signing.properties` to `local.properties`, where that file
+contains `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. Without it `assembleRelease` gives an unsigned APK.
 
 ## Setup
 

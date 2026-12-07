@@ -20,6 +20,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
         super.onCreate(savedInstanceState);
         Ui.init(this);
         int pad = Ui.dp(24);
@@ -75,6 +76,8 @@ public class MainActivity extends Activity {
                 Shell.grantAll(getPackageName());
             }
             runOnUiThread(this::refresh);
+            // The services bind a moment after the settings change; refresh again once they have.
+            info.postDelayed(this::refresh, 1500);
         }));
         root.addView(setup);
 
@@ -99,6 +102,13 @@ public class MainActivity extends Activity {
         root.addView(notify);
 
         setContentView(root);
+        boolean night = (getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        if (!night) {
+            int light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            getWindow().getInsetsController().setSystemBarsAppearance(light, light);
+        }
         Shizuku.addRequestPermissionResultListener((c, r) -> runOnUiThread(this::refresh));
     }
 
@@ -120,8 +130,8 @@ public class MainActivity extends Activity {
         String enabled = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
         String me = new ComponentName(this, ShadeService.class).flattenToString();
         boolean service = enabled != null && enabled.contains(me);
-        String listeners = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
-        boolean notif = listeners != null && listeners.contains(getPackageName());
+        boolean notif = getSystemService(android.app.NotificationManager.class)
+                .isNotificationListenerAccessGranted(new ComponentName(this, NotifService.class));
         info.setText("Shizuku running: " + yes(running)
                 + "\nShizuku access: " + yes(granted)
                 + "\nShade service: " + yes(service)
