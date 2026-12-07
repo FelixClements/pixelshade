@@ -42,6 +42,71 @@ final class Sys {
         return null;
     }
 
+    // ---- brightness ---------------------------------------------------------------------------
+
+    /**
+     * Reads the brightness the display is really showing, as {current, min, max} in the units the
+     * display uses (ColorOS: raw levels such as 12..18431). Null if it can't be read.
+     */
+    static float[] brightnessInfo() {
+        if (!Shell.ready()) {
+            return null;
+        }
+        try {
+            Object dm = service("display", "android.hardware.display.IDisplayManager");
+            Object bi = dm.getClass().getMethod("getBrightnessInfo", int.class).invoke(dm, 0);
+            if (bi == null) {
+                return null;
+            }
+            Class<?> c = bi.getClass();
+            return new float[]{c.getField("brightness").getFloat(bi),
+                    c.getField("brightnessMinimum").getFloat(bi), c.getField("brightnessMaximum").getFloat(bi)};
+        } catch (Throwable t) {
+            Log.w(Shell.TAG, "brightnessInfo failed", t);
+            return null;
+        }
+    }
+
+    private static final java.util.concurrent.ExecutorService BRT =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static float brtValue;
+    private static boolean brtDone;
+    private static boolean brtQueued;
+
+    /**
+     * Sets brightness the way Pixel's System UI does. While dragging it is a temporary value (the
+     * screen follows the finger, nothing is saved); on release it becomes the user's brightness. With
+     * auto brightness on, the system then treats it as a correction to the auto level and keeps adapting
+     * from there, instead of ignoring the slider. Calls are coalesced on a background thread.
+     */
+    static void setBrightness(float value, boolean done) {
+        synchronized (BRT) {
+            brtValue = value;
+            brtDone |= done;
+            if (brtQueued) {
+                return;
+            }
+            brtQueued = true;
+        }
+        BRT.execute(() -> {
+            float v;
+            boolean d;
+            synchronized (BRT) {
+                v = brtValue;
+                d = brtDone;
+                brtDone = false;
+                brtQueued = false;
+            }
+            try {
+                Object dm = service("display", "android.hardware.display.IDisplayManager");
+                dm.getClass().getMethod(d ? "setBrightness" : "setTemporaryBrightness", int.class, float.class)
+                        .invoke(dm, 0, v);
+            } catch (Throwable t) {
+                Log.w(Shell.TAG, "setBrightness failed", t);
+            }
+        });
+    }
+
     // ---- camera / microphone access ----------------------------------------------------------
 
     /** True when the camera or mic is blocked; null if it can't be read. */

@@ -286,6 +286,8 @@ final class Widgets {
         private final RectF r = new RectF();
         private float pos;
         Listener listener;
+        /** True while a finger is on the slider, so live updates don't fight the drag. */
+        boolean dragging;
 
         Slider(Context c, Pal p) {
             super(c);
@@ -330,6 +332,7 @@ final class Widgets {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     getParent().requestDisallowInterceptTouchEvent(true);
+                    dragging = true;
                     setPos(p);
                     if (listener != null) {
                         listener.onChange(pos, false);
@@ -343,6 +346,7 @@ final class Widgets {
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
+                    dragging = false;
                     if (listener != null) {
                         listener.onChange(pos, true);
                     }

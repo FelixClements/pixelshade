@@ -90,6 +90,17 @@ final class Shade {
         }
     };
 
+    /** Keeps the slider on the real brightness while the panel is open (auto brightness moves it). */
+    private final Runnable brightnessTick = new Runnable() {
+        @Override
+        public void run() {
+            if (slider != null && !slider.dragging) {
+                slider.setPos(tiles.brightness());
+            }
+            h.postDelayed(this, 500);
+        }
+    };
+
     private final BroadcastReceiver screen = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
@@ -332,10 +343,13 @@ final class Shade {
         updateStrip();
         h.removeCallbacks(tileTick);
         h.postDelayed(tileTick, 1500);
+        h.removeCallbacks(brightnessTick);
+        h.postDelayed(brightnessTick, 500);
     }
 
     private void removePanel() {
         h.removeCallbacks(tileTick);
+        h.removeCallbacks(brightnessTick);
         if (anim != null) {
             anim.cancel();
         }

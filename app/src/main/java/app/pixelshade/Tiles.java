@@ -555,6 +555,9 @@ final class Tiles {
     /** Position-to-level curve that matches the ColorOS slider (43% → about a third). */
     private static final double GAMMA = 1.3;
     private long lastWrite;
+    /** Real range from the display once read; the constants are the fallback. */
+    private float bMin = B_MIN;
+    private float bMax = B_MAX;
 
     private static float readMax() {
         try {
@@ -572,6 +575,14 @@ final class Tiles {
     }
 
     float brightness() {
+        // What the screen is really showing, so the slider follows auto brightness like on a Pixel.
+        float[] info = Sys.brightnessInfo();
+        if (info != null && info[2] > info[1]) {
+            bMin = info[1];
+            bMax = info[2];
+            float lin = Math.max(0f, Math.min(1f, (info[0] - bMin) / (bMax - bMin)));
+            return (float) Math.pow(lin, 1.0 / GAMMA);
+        }
         float level;
         if (autoMode()) {
             try {
@@ -587,6 +598,12 @@ final class Tiles {
     }
 
     void setBrightness(float pos, boolean done) {
+        if (Shell.ready()) {
+            // Same path as Pixel System UI, in auto and manual mode alike. Writing
+            // screen_auto_brightness_adj (below) is ignored by ColorOS 16 while auto is on.
+            Sys.setBrightness(bMin + (bMax - bMin) * (float) Math.pow(pos, GAMMA), done);
+            return;
+        }
         long now = System.currentTimeMillis();
         if (!done && now - lastWrite < 60) {
             return;
