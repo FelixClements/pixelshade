@@ -33,7 +33,9 @@ media player) and blocks the ColorOS shade, so there is only ever one shade, inc
     Alarm, Calculator.
 - Tile editor: tap the pencil in the expanded panel (or **Edit tiles** in the app) to reorder, hide and
   restore tiles. Long-press a tile to open its settings page.
-- Brightness slider, Material You colours (light and dark).
+- Brightness slider that works like a Pixel's with Adaptive brightness on: the screen follows your finger,
+  the level you let go at becomes the new auto level, and the slider moves as auto brightness adjusts.
+- Material You colours (light and dark).
 - Notifications: grouping, expand/collapse, actions, inline reply, swipe to dismiss, Clear all, silent section.
 - Media player card with album art and controls.
 - **Lock screen security:** notification content follows your lock-screen privacy settings; opening a
