@@ -1,5 +1,8 @@
 package app.pixelshade;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.ActivityOptions;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -26,6 +29,8 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.animation.PathInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
@@ -43,11 +48,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Builds Pixel-style notification cards: conversations, alerting, silent, expandable groups, swipe trays & inline guts. */
+/** Builds Pixel-style notification cards with smooth in-place expand/collapse animations, swipe trays & inline guts. */
 final class NotifViews {
     static final long SNOOZE_15M = 15 * 60_000L;
     static final long SNOOZE_1H = 60 * 60_000L;
-    static final long SNOOZE_2H = 2 * 60 * 60_000L;
+    private static final PathInterpolator EMPHASIZED = new PathInterpolator(0.2f, 0f, 0f, 1f);
 
     static final class Item {
         StatusBarNotification sbn;
@@ -182,6 +187,25 @@ final class NotifViews {
         return out;
     }
 
+    /** Lightweight fingerprint so background updates don't destroy views mid-interaction. */
+    static String signature(List<Group> groups, boolean locked) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(locked ? 'L' : 'U');
+        for (Group g : groups) {
+            sb.append('|').append(g.key).append(':').append(g.silent ? 'S' : g.conversation ? 'C' : 'A');
+            for (Item it : g.items) {
+                Notification n = it.sbn.getNotification();
+                Bundle x = n.extras;
+                sb.append(',').append(it.sbn.getKey())
+                        .append('@').append(it.sbn.getPostTime())
+                        .append('#').append(x.getCharSequence(Notification.EXTRA_TITLE))
+                        .append('#').append(x.getCharSequence(Notification.EXTRA_TEXT))
+                        .append('#').append(x.getInt(Notification.EXTRA_PROGRESS, -1));
+            }
+        }
+        return sb.toString();
+    }
+
     private static boolean isConversation(StatusBarNotification s, NotificationListenerService.Ranking r) {
         Notification n = s.getNotification();
         Bundle x = n.extras;
@@ -251,7 +275,6 @@ final class NotifViews {
         } catch (Throwable ignored) {
         }
         if (d != null && !Ui.isMask(d)) {
-            // ColorOS sometimes substitutes full-colour app icons: show un-tinted inside a circle.
             ImageView iv = new ImageView(c);
             iv.setImageDrawable(d);
             iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -280,7 +303,6 @@ final class NotifViews {
         Ui.roundClip(photo, 20);
         wrap.addView(photo, new FrameLayout.LayoutParams(Ui.dp(36), Ui.dp(36), Gravity.TOP | Gravity.START));
 
-        // Tiny app badge at bottom-right of the avatar, like Pixel conversations
         FrameLayout badge = new FrameLayout(c);
         GradientDrawable ring = Ui.oval(p.accent);
         ring.setStroke(Ui.dp(1.5f), p.card);
@@ -337,15 +359,19 @@ final class NotifViews {
         }
     }
 
-    /** Builds a single card, a collapsed group card, or an expanded group with individually swipeable items. */
+    private static int measureHeight(View v, int widthPx) {
+        int w = widthPx > 0 ? widthPx : v.getWidth();
+        v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        return v.getMeasuredHeight();
+    }
+
+    /** Builds a single card or a persistent expandable group container. */
     View card(Group g, boolean locked) {
         if (g.items.size() == 1) {
             return wrapSingle(g.items.get(0), locked, 24, 24);
         }
-        if (expanded.contains(g.key)) {
-            return expandedStack(g, locked);
-        }
-        return wrapCollapsedGroup(g, locked);
+        return groupCard(g, locked);
     }
 
     private Widgets.SwipeCard wrapSingle(Item it, boolean locked, float topR, float botR) {
@@ -361,22 +387,10 @@ final class NotifViews {
         return sc;
     }
 
-    private Widgets.SwipeCard wrapCollapsedGroup(Group g, boolean locked) {
-        Widgets.SwipeCard sc = new Widgets.SwipeCard(c, p);
-        boolean clearable = false;
-        for (Item it : g.items) {
-            clearable |= it.sbn.isClearable();
-        }
-        sc.dismissable = clearable;
-        sc.onSettings = () -> openSettings(g.items.get(0));
-        if (clearable) {
-            sc.onSnooze = () -> snoozeGroup(g, SNOOZE_1H);
-            sc.onDismiss = () -> cancelGroup(g);
-        }
-        sc.setContent(collapsedStack(g, locked));
-        return sc;
-    }
-
+    /**
+     * Single notification card that animates expand/collapse and inline long-press guts smoothly
+     * in place without destroying sibling views.
+     */
     private View single(Item it, boolean locked, float topR, float botR, Widgets.SwipeCard host) {
         StatusBarNotification s = it.sbn;
         Notification n = s.getNotification();
@@ -384,18 +398,19 @@ final class NotifViews {
         if (redact && n.publicVersion != null) {
             n = n.publicVersion;
         }
-        Bundle x = n.extras;
-        String key = s.getKey();
-        boolean isExpanded = expanded.contains(key) && !redact;
-        boolean showGuts = gutsKeys.contains(key);
+        final Notification dispN = n;
+        final Bundle x = dispN.extras;
+        final String key = s.getKey();
 
         LinearLayout card = Ui.column(c);
         card.setBackground(Ui.ripple(p.card, topR, botR, p.ripple));
         card.setPadding(Ui.dp(16), Ui.dp(13), Ui.dp(12), Ui.dp(13));
+        card.setClipChildren(true);
+        card.setClipToPadding(false);
 
         LinearLayout top = Ui.row(c);
         top.setGravity(Gravity.TOP);
-        boolean useConvAv = it.conversation && !redact && conversationPhoto(n) != null;
+        boolean useConvAv = it.conversation && !redact && conversationPhoto(dispN) != null;
         if (useConvAv) {
             top.addView(conversationAvatar(it), Ui.lp(Ui.dp(38), Ui.dp(38)));
         } else {
@@ -412,19 +427,16 @@ final class NotifViews {
         if (sub != null && !redact) {
             header += " • " + sub;
         }
-        if (n.extras.getBoolean(Notification.EXTRA_SHOW_WHEN, true)) {
-            header += " • " + ago(n.when > 0 ? n.when : s.getPostTime());
+        if (dispN.extras.getBoolean(Notification.EXTRA_SHOW_WHEN, true)) {
+            header += " • " + ago(dispN.when > 0 ? dispN.when : s.getPostTime());
         }
         TextView h = Ui.line(c, 12, p.onCardVariant, 400);
         h.setText(header);
         col.addView(h);
 
         CharSequence title;
-        CharSequence text;
-        List<CharSequence> lines = new ArrayList<>();
-        if (redact && n == s.getNotification()) {
+        if (redact && dispN == s.getNotification()) {
             title = appName(s.getPackageName());
-            text = "Contents hidden";
         } else {
             title = str(x, Notification.EXTRA_CONVERSATION_TITLE);
             if (title == null) {
@@ -433,52 +445,15 @@ final class NotifViews {
             if (title == null) {
                 title = str(x, Notification.EXTRA_TITLE);
             }
-            text = str(x, Notification.EXTRA_TEXT);
-            CharSequence big = str(x, Notification.EXTRA_BIG_TEXT);
-            Parcelable[] msgs = x.getParcelableArray(Notification.EXTRA_MESSAGES, Parcelable.class);
-            if (msgs != null && msgs.length > 0) {
-                List<Notification.MessagingStyle.Message> ms = Notification.MessagingStyle.Message.getMessagesFromBundleArray(msgs);
-                int from = Math.max(0, ms.size() - (isExpanded ? 6 : 1));
-                for (int i = from; i < ms.size(); i++) {
-                    Notification.MessagingStyle.Message m = ms.get(i);
-                    CharSequence who = m.getSenderPerson() != null ? m.getSenderPerson().getName() : null;
-                    boolean group = x.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION);
-                    lines.add(who != null && (group || isExpanded) ? who + ": " + m.getText() : m.getText());
-                }
-                if (title == null) {
-                    title = str(x, Notification.EXTRA_TITLE);
-                }
-            } else {
-                CharSequence[] tl = x.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
-                if (tl != null && isExpanded) {
-                    for (CharSequence l : tl) {
-                        lines.add(l);
-                    }
-                } else if (isExpanded && big != null) {
-                    text = big;
-                }
-            }
         }
         if (title != null) {
             TextView t = Ui.line(c, 15, p.onCard, 500);
             t.setText(title);
             col.addView(t, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(3), 0, 0));
         }
-        if (!lines.isEmpty()) {
-            for (CharSequence l : lines) {
-                TextView t = Ui.text(c, 14, p.onCardVariant, 400);
-                t.setText(l);
-                t.setMaxLines(isExpanded ? 4 : 1);
-                t.setEllipsize(TextUtils.TruncateAt.END);
-                col.addView(t, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(2), 0, 0));
-            }
-        } else if (text != null) {
-            TextView t = Ui.text(c, 14, p.onCardVariant, 400);
-            t.setText(text);
-            t.setMaxLines(isExpanded ? 12 : 1);
-            t.setEllipsize(TextUtils.TruncateAt.END);
-            col.addView(t, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(2), 0, 0));
-        }
+
+        LinearLayout bodyContainer = Ui.column(c);
+        col.addView(bodyContainer, Ui.lp(Ui.MATCH, Ui.WRAP));
 
         int max = x.getInt(Notification.EXTRA_PROGRESS_MAX, 0);
         boolean indet = x.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE);
@@ -491,38 +466,37 @@ final class NotifViews {
             col.addView(pb, Ui.lp(Ui.MATCH, Ui.dp(6), 0, Ui.dp(8), Ui.dp(4), 0));
         }
 
-        Drawable large = (redact || useConvAv) ? null : largeIcon(c, n);
-        if (large != null && !isExpandedPicture(x, isExpanded)) {
-            ImageView li = new ImageView(c);
-            li.setImageDrawable(large);
-            li.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            Ui.roundClip(li, 12);
+        Drawable large = (redact || useConvAv) ? null : largeIcon(c, dispN);
+        ImageView largeIv = null;
+        if (large != null) {
+            largeIv = new ImageView(c);
+            largeIv.setImageDrawable(large);
+            largeIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            Ui.roundClip(largeIv, 12);
             LinearLayout.LayoutParams lp = Ui.lp(Ui.dp(40), Ui.dp(40));
             lp.leftMargin = Ui.dp(10);
             lp.topMargin = Ui.dp(4);
-            top.addView(li, lp);
+            top.addView(largeIv, lp);
         }
+        final ImageView fLargeIv = largeIv;
 
-        boolean expandable = !redact && (hasMore(x, n) || (n.actions != null && n.actions.length > 0));
+        boolean expandable = !redact && (hasMore(x, dispN) || (dispN.actions != null && dispN.actions.length > 0));
+        ImageView chev = null;
         if (expandable) {
-            ImageView chev = Ui.icon(c, R.drawable.ic_expand, p.onCard);
+            chev = Ui.icon(c, R.drawable.ic_expand, p.onCard);
             chev.setPadding(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(6));
-            chev.setRotation(isExpanded ? 180 : 0);
             chev.setBackground(Ui.ripple(Ui.oval(Ui.alpha(p.onCard, 0.08f)), p.ripple));
-            chev.setOnClickListener(v -> {
-                Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
-                if (!expanded.add(key)) {
-                    expanded.remove(key);
-                }
-                shade.refreshNotifications(true);
-            });
             LinearLayout.LayoutParams lp = Ui.lp(Ui.dp(32), Ui.dp(32));
             lp.leftMargin = Ui.dp(8);
             top.addView(chev, lp);
         }
+        final ImageView fChev = chev;
         card.addView(top);
 
-        if (isExpanded && !showGuts) {
+        // Expandable extra detail (big picture + actions)
+        LinearLayout detailBox = Ui.column(c);
+        boolean hasDetail = false;
+        if (!redact) {
             Bitmap pic = null;
             try {
                 pic = x.getParcelable(Notification.EXTRA_PICTURE, Bitmap.class);
@@ -549,21 +523,152 @@ final class NotifViews {
                 iv.setMaxHeight(Ui.dp(220));
                 iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
                 Ui.roundClip(iv, 16);
-                card.addView(iv, Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(46), Ui.dp(10), Ui.dp(4), 0));
+                detailBox.addView(iv, Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(46), Ui.dp(10), Ui.dp(4), 0));
+                hasDetail = true;
             }
-            if (n.actions != null && n.actions.length > 0) {
-                card.addView(actions(s, n, locked), Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(38), Ui.dp(8), 0, 0));
+            if (dispN.actions != null && dispN.actions.length > 0) {
+                detailBox.addView(actions(s, dispN, locked), Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(38), Ui.dp(8), 0, 0));
+                hasDetail = true;
             }
         }
+        final boolean fHasDetail = hasDetail;
+        if (hasDetail) {
+            card.addView(detailBox, Ui.lp(Ui.MATCH, Ui.WRAP));
+        }
 
-        if (showGuts) {
-            card.addView(inlineGuts(it, host), Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(10), 0, 0));
+        // Inline long-press guts box
+        LinearLayout gutsBox = Ui.column(c);
+        card.addView(gutsBox, Ui.lp(Ui.MATCH, Ui.WRAP));
+
+        final ValueAnimator[] cardAnim = {null};
+
+        Runnable[] applyState = new Runnable[1];
+        Runnable[] animateState = new Runnable[1];
+
+        applyState[0] = () -> {
+            boolean isExp = expanded.contains(key) && !redact;
+            boolean showGuts = gutsKeys.contains(key);
+            bindBodyLines(bodyContainer, s, dispN, redact, isExp);
+            if (fLargeIv != null) {
+                fLargeIv.setVisibility(isExpandedPicture(x, isExp) ? View.GONE : View.VISIBLE);
+            }
+            if (fHasDetail) {
+                detailBox.setVisibility(isExp && !showGuts ? View.VISIBLE : View.GONE);
+                detailBox.setAlpha(1f);
+            }
+            if (showGuts) {
+                if (gutsBox.getChildCount() == 0) {
+                    gutsBox.addView(inlineGuts(it, host, () -> {
+                        gutsKeys.remove(key);
+                        animateState[0].run();
+                    }), Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(10), 0, 0));
+                }
+                gutsBox.setVisibility(View.VISIBLE);
+                gutsBox.setAlpha(1f);
+            } else {
+                gutsBox.setVisibility(View.GONE);
+            }
+            if (fChev != null) {
+                fChev.setRotation(isExp ? 180f : 0f);
+            }
+        };
+
+        animateState[0] = () -> {
+            int width = card.getWidth();
+            if (width <= 0) {
+                applyState[0].run();
+                return;
+            }
+            if (cardAnim[0] != null) {
+                cardAnim[0].cancel();
+            }
+            int startH = card.getHeight();
+            boolean isExp = expanded.contains(key) && !redact;
+            boolean showGuts = gutsKeys.contains(key);
+
+            // Apply target content while keeping height locked to startH, then measure target height.
+            bindBodyLines(bodyContainer, s, dispN, redact, isExp);
+            if (fLargeIv != null) {
+                fLargeIv.setVisibility(isExpandedPicture(x, isExp) ? View.GONE : View.VISIBLE);
+            }
+            boolean wantDetail = fHasDetail && isExp && !showGuts;
+            if (fHasDetail) {
+                detailBox.setVisibility(wantDetail ? View.VISIBLE : View.GONE);
+            }
+            if (showGuts) {
+                if (gutsBox.getChildCount() == 0) {
+                    gutsBox.addView(inlineGuts(it, host, () -> {
+                        gutsKeys.remove(key);
+                        animateState[0].run();
+                    }), Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(10), 0, 0));
+                }
+                gutsBox.setVisibility(View.VISIBLE);
+            } else {
+                gutsBox.setVisibility(View.GONE);
+            }
+
+            ViewGroup.LayoutParams clp = card.getLayoutParams();
+            clp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            int endH = measureHeight(card, width);
+            clp.height = startH;
+            card.setLayoutParams(clp);
+
+            if (fChev != null) {
+                fChev.animate().rotation(isExp ? 180f : 0f).setDuration(320).setInterpolator(EMPHASIZED).start();
+            }
+            if (wantDetail) {
+                detailBox.setAlpha(0f);
+            }
+            if (showGuts) {
+                gutsBox.setAlpha(0f);
+            }
+
+            ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+            a.setDuration(320);
+            a.setInterpolator(EMPHASIZED);
+            a.addUpdateListener(an -> {
+                float f = (float) an.getAnimatedValue();
+                clp.height = Math.round(startH + (endH - startH) * f);
+                card.setLayoutParams(clp);
+                if (wantDetail) {
+                    detailBox.setAlpha(Math.min(1f, Math.max(0f, (f - 0.12f) / 0.75f)));
+                }
+                if (showGuts) {
+                    gutsBox.setAlpha(Math.min(1f, Math.max(0f, (f - 0.12f) / 0.75f)));
+                }
+            });
+            a.addListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    clp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                    card.setLayoutParams(clp);
+                    if (fHasDetail) {
+                        detailBox.setAlpha(1f);
+                    }
+                    gutsBox.setAlpha(1f);
+                    cardAnim[0] = null;
+                }
+            });
+            cardAnim[0] = a;
+            a.start();
+        };
+
+        applyState[0].run();
+
+        if (fChev != null) {
+            fChev.setOnClickListener(v -> {
+                Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
+                if (!expanded.add(key)) {
+                    expanded.remove(key);
+                }
+                animateState[0].run();
+            });
         }
 
         final Notification fn = s.getNotification();
         card.setOnClickListener(v -> {
             if (gutsKeys.remove(key)) {
-                shade.refreshNotifications(true);
+                animateState[0].run();
                 return;
             }
             open(s, fn.contentIntent, locked);
@@ -573,14 +678,62 @@ final class NotifViews {
             if (!gutsKeys.add(key)) {
                 gutsKeys.remove(key);
             }
-            shade.refreshNotifications(true);
+            animateState[0].run();
             return true;
         });
         return card;
     }
 
+    private void bindBodyLines(LinearLayout bodyContainer, StatusBarNotification s, Notification dispN, boolean redact, boolean isExpanded) {
+        bodyContainer.removeAllViews();
+        Bundle x = dispN.extras;
+        CharSequence text = null;
+        List<CharSequence> lines = new ArrayList<>();
+        if (redact && dispN == s.getNotification()) {
+            text = "Contents hidden";
+        } else {
+            text = str(x, Notification.EXTRA_TEXT);
+            CharSequence big = str(x, Notification.EXTRA_BIG_TEXT);
+            Parcelable[] msgs = x.getParcelableArray(Notification.EXTRA_MESSAGES, Parcelable.class);
+            if (msgs != null && msgs.length > 0) {
+                List<Notification.MessagingStyle.Message> ms = Notification.MessagingStyle.Message.getMessagesFromBundleArray(msgs);
+                int from = Math.max(0, ms.size() - (isExpanded ? 6 : 1));
+                for (int i = from; i < ms.size(); i++) {
+                    Notification.MessagingStyle.Message m = ms.get(i);
+                    CharSequence who = m.getSenderPerson() != null ? m.getSenderPerson().getName() : null;
+                    boolean group = x.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION);
+                    lines.add(who != null && (group || isExpanded) ? who + ": " + m.getText() : m.getText());
+                }
+            } else {
+                CharSequence[] tl = x.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
+                if (tl != null && isExpanded) {
+                    for (CharSequence l : tl) {
+                        lines.add(l);
+                    }
+                } else if (isExpanded && big != null) {
+                    text = big;
+                }
+            }
+        }
+        if (!lines.isEmpty()) {
+            for (CharSequence l : lines) {
+                TextView t = Ui.text(c, 14, p.onCardVariant, 400);
+                t.setText(l);
+                t.setMaxLines(isExpanded ? 4 : 1);
+                t.setEllipsize(TextUtils.TruncateAt.END);
+                bodyContainer.addView(t, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(2), 0, 0));
+            }
+        } else if (text != null) {
+            TextView t = Ui.text(c, 14, p.onCardVariant, 400);
+            t.setText(text);
+            t.setMaxLines(isExpanded ? 12 : 1);
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            bodyContainer.addView(t, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(2), 0, 0));
+        }
+    }
+
     /** Inline Pixel-style notification controls revealed on long-press (Snooze / Settings / Done). */
-    private View inlineGuts(Item it, Widgets.SwipeCard host) {
+    private View inlineGuts(Item it, Widgets.SwipeCard host, Runnable onDone) {
         LinearLayout box = Ui.column(c);
         box.setPadding(Ui.dp(12), Ui.dp(10), Ui.dp(12), Ui.dp(10));
         box.setBackground(Ui.rect(Ui.alpha(p.accent, 0.08f), 16));
@@ -614,8 +767,7 @@ final class NotifViews {
         row.addView(new View(c), Ui.lp(0, 1, 1));
         row.addView(gutsBtn("Done", true, v -> {
             Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
-            gutsKeys.remove(it.sbn.getKey());
-            shade.refreshNotifications(true);
+            onDone.run();
         }));
         box.addView(row);
         return box;
@@ -745,41 +897,61 @@ final class NotifViews {
         et.postDelayed(() -> c.getSystemService(InputMethodManager.class).showSoftInput(et, 0), 100);
     }
 
-    /** Collapsed stack of notifications from one app group. */
-    private View collapsedStack(Group g, boolean locked) {
+    /**
+     * Persistent notification group container: smoothly morphs in-place between a compact preview
+     * card and individually swipeable expanded child cards with rotating chevron and corner morph.
+     */
+    private View groupCard(Group g, boolean locked) {
         Item first = g.items.get(0);
         String key = g.key;
-        LinearLayout card = Ui.column(c);
-        card.setBackground(Ui.rect(p.card, 24));
-        card.setPadding(Ui.dp(16), Ui.dp(13), Ui.dp(12), Ui.dp(8));
+        boolean initiallyExpanded = expanded.contains(key);
+
+        LinearLayout root = Ui.column(c);
+        root.setClipChildren(false);
+        root.setClipToPadding(false);
+
+        boolean clearable = false;
+        for (Item it : g.items) {
+            clearable |= it.sbn.isClearable();
+        }
+        Widgets.SwipeCard groupSwipe = new Widgets.SwipeCard(c, p);
+        groupSwipe.dismissable = clearable;
+        groupSwipe.onSettings = () -> openSettings(first);
+        if (clearable) {
+            groupSwipe.onSnooze = () -> snoozeGroup(g, SNOOZE_1H);
+            groupSwipe.onDismiss = () -> cancelGroup(g);
+        }
+        groupSwipe.setSwipeEnabled(!initiallyExpanded);
+
+        GradientDrawable headerBg = Ui.rect(p.card, 24, initiallyExpanded ? 8 : 24);
+        LinearLayout headerCard = Ui.column(c);
+        headerCard.setBackground(Ui.ripple(headerBg, p.ripple));
+        headerCard.setPadding(Ui.dp(16), Ui.dp(12), Ui.dp(12), Ui.dp(10));
+        headerCard.setClipChildren(true);
 
         LinearLayout top = Ui.row(c);
         top.addView(smallIcon(first.sbn), Ui.lp(Ui.dp(32), Ui.dp(32)));
-        TextView h = Ui.line(c, 13, p.onCardVariant, 500);
+        TextView h = Ui.line(c, 13.5f, p.onCardVariant, 500);
         h.setText(appName(first.sbn.getPackageName()) + "  •  " + g.items.size());
         LinearLayout.LayoutParams hl = Ui.lp(0, Ui.WRAP, 1);
         hl.leftMargin = Ui.dp(14);
         top.addView(h, hl);
         ImageView chev = Ui.icon(c, R.drawable.ic_expand, p.onCard);
         chev.setPadding(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(6));
+        chev.setRotation(initiallyExpanded ? 180f : 0f);
         chev.setBackground(Ui.ripple(Ui.oval(Ui.alpha(p.onCard, 0.08f)), p.ripple));
         top.addView(chev, Ui.lp(Ui.dp(32), Ui.dp(32)));
-        Runnable expand = () -> {
-            Ui.haptic(top, HapticFeedbackConstants.CLOCK_TICK);
-            expanded.add(key);
-            shade.refreshNotifications(true);
-        };
-        chev.setOnClickListener(v -> expand.run());
-        top.setOnClickListener(v -> expand.run());
-        card.addView(top);
+        headerCard.addView(top);
 
+        // Compact preview rows (collapsed state)
+        LinearLayout previewBox = Ui.column(c);
+        previewBox.setClipChildren(true);
         int shown = Math.min(2, g.items.size());
         for (int i = 0; i < shown; i++) {
             Item it = g.items.get(i);
             Notification n = it.sbn.getNotification();
             LinearLayout row = Ui.column(c);
-            row.setPadding(Ui.dp(46), Ui.dp(6), Ui.dp(8), Ui.dp(6));
-            row.setBackground(Ui.ripple(Ui.rect(0, 12), p.ripple));
+            row.setPadding(Ui.dp(46), Ui.dp(6), Ui.dp(8), Ui.dp(4));
             CharSequence title;
             CharSequence text;
             if (it.redact) {
@@ -804,55 +976,168 @@ final class NotifViews {
                 tv.setEllipsize(TextUtils.TruncateAt.END);
                 row.addView(tv, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(2), 0, 0));
             }
-            row.setOnClickListener(v -> expand.run());
-            card.addView(row);
+            previewBox.addView(row);
         }
         if (g.items.size() > shown) {
             TextView more = Ui.line(c, 13, p.accent, 500);
             more.setText("+" + (g.items.size() - shown) + " more");
-            more.setPadding(Ui.dp(46), Ui.dp(4), 0, Ui.dp(6));
-            more.setOnClickListener(v -> expand.run());
-            card.addView(more);
+            more.setPadding(Ui.dp(46), Ui.dp(4), 0, Ui.dp(4));
+            previewBox.addView(more);
         }
-        return card;
-    }
+        previewBox.setVisibility(initiallyExpanded ? View.GONE : View.VISIBLE);
+        headerCard.addView(previewBox, Ui.lp(Ui.MATCH, Ui.WRAP));
 
-    /** Expanded group: collapsible header + individually swipeable, expandable child cards. */
-    private View expandedStack(Group g, boolean locked) {
-        Item first = g.items.get(0);
-        LinearLayout col = Ui.column(c);
-        col.setClipChildren(false);
-        col.setClipToPadding(false);
+        groupSwipe.setContent(headerCard);
+        root.addView(groupSwipe, Ui.lp(Ui.MATCH, Ui.WRAP));
 
-        LinearLayout hdr = Ui.row(c);
-        hdr.setBackground(Ui.ripple(p.card, 24, 8, p.ripple));
-        hdr.setPadding(Ui.dp(16), Ui.dp(10), Ui.dp(12), Ui.dp(10));
-        hdr.addView(smallIcon(first.sbn), Ui.lp(Ui.dp(28), Ui.dp(28)));
-        TextView h = Ui.line(c, 13.5f, p.onCard, 500);
-        h.setText(appName(first.sbn.getPackageName()) + "  •  " + g.items.size());
-        LinearLayout.LayoutParams hl = Ui.lp(0, Ui.WRAP, 1);
-        hl.leftMargin = Ui.dp(12);
-        hdr.addView(h, hl);
-        ImageView chev = Ui.icon(c, R.drawable.ic_expand, p.onCard);
-        chev.setPadding(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(6));
-        chev.setRotation(180);
-        chev.setBackground(Ui.ripple(Ui.oval(Ui.alpha(p.onCard, 0.08f)), p.ripple));
-        hdr.addView(chev, Ui.lp(Ui.dp(32), Ui.dp(32)));
-        Runnable collapse = () -> {
-            Ui.haptic(hdr, HapticFeedbackConstants.CLOCK_TICK);
-            expanded.remove(g.key);
-            shade.refreshNotifications(true);
+        // Expanded individually swipeable child cards
+        LinearLayout childrenBox = Ui.column(c);
+        childrenBox.setClipChildren(false);
+        childrenBox.setClipToPadding(false);
+        Runnable populateChildren = () -> {
+            if (childrenBox.getChildCount() > 0) {
+                return;
+            }
+            for (int i = 0; i < g.items.size(); i++) {
+                boolean last = i == g.items.size() - 1;
+                View child = wrapSingle(g.items.get(i), locked, 8, last ? 24 : 8);
+                childrenBox.addView(child, Ui.lp(Ui.MATCH, Ui.WRAP, 0, 0, 0, last ? 0 : Ui.dp(3)));
+            }
         };
-        hdr.setOnClickListener(v -> collapse.run());
-        chev.setOnClickListener(v -> collapse.run());
-        col.addView(hdr, Ui.lp(Ui.MATCH, Ui.WRAP, 0, 0, 0, Ui.dp(3)));
-
-        for (int i = 0; i < g.items.size(); i++) {
-            boolean last = i == g.items.size() - 1;
-            View child = wrapSingle(g.items.get(i), locked, 8, last ? 24 : 8);
-            col.addView(child, Ui.lp(Ui.MATCH, Ui.WRAP, 0, 0, 0, last ? 0 : Ui.dp(3)));
+        if (initiallyExpanded) {
+            populateChildren.run();
+            childrenBox.setVisibility(View.VISIBLE);
+        } else {
+            childrenBox.setVisibility(View.GONE);
         }
-        return col;
+        root.addView(childrenBox, Ui.lp(Ui.MATCH, Ui.WRAP, 0, initiallyExpanded ? Ui.dp(3) : 0, 0, 0));
+
+        final ValueAnimator[] anim = {null};
+        final float[] progress = {initiallyExpanded ? 1f : 0f};
+
+        Runnable toggle = () -> {
+            Ui.haptic(headerCard, HapticFeedbackConstants.CLOCK_TICK);
+            boolean expand = !expanded.contains(key);
+            if (expand) {
+                expanded.add(key);
+            } else {
+                expanded.remove(key);
+            }
+            if (anim[0] != null) {
+                anim[0].cancel();
+            }
+            populateChildren.run();
+            groupSwipe.setSwipeEnabled(false);
+
+            int width = root.getWidth();
+            int innerW = Math.max(1, width - headerCard.getPaddingLeft() - headerCard.getPaddingRight());
+            if (width <= 0) {
+                progress[0] = expand ? 1f : 0f;
+                previewBox.setVisibility(expand ? View.GONE : View.VISIBLE);
+                childrenBox.setVisibility(expand ? View.VISIBLE : View.GONE);
+                chev.setRotation(expand ? 180f : 0f);
+                groupSwipe.setSwipeEnabled(!expand);
+                return;
+            }
+
+            // Capture current and target heights cleanly so mid-flight reversals are seamless.
+            LinearLayout.LayoutParams plp = (LinearLayout.LayoutParams) previewBox.getLayoutParams();
+            LinearLayout.LayoutParams clp = (LinearLayout.LayoutParams) childrenBox.getLayoutParams();
+
+            int prevStartH = previewBox.getVisibility() == View.VISIBLE ? previewBox.getHeight() : 0;
+            int childStartH = childrenBox.getVisibility() == View.VISIBLE ? childrenBox.getHeight() : 0;
+
+            previewBox.setVisibility(View.VISIBLE);
+            plp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            int prevFullH = measureHeight(previewBox, innerW);
+
+            childrenBox.setVisibility(View.VISIBLE);
+            clp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            int childFullH = measureHeight(childrenBox, width);
+
+            int prevEndH = expand ? 0 : prevFullH;
+            int childEndH = expand ? childFullH : 0;
+
+            plp.height = prevStartH;
+            previewBox.setLayoutParams(plp);
+            clp.height = childStartH;
+            childrenBox.setLayoutParams(clp);
+            childrenBox.setClipChildren(true);
+
+            float startP = progress[0];
+            float endP = expand ? 1f : 0f;
+            float topRad = Ui.dp(24);
+            float gapPx = Ui.dp(3);
+
+            ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+            a.setDuration(340);
+            a.setInterpolator(EMPHASIZED);
+            a.addUpdateListener(an -> {
+                float t = (float) an.getAnimatedValue();
+                float pNow = startP + (endP - startP) * t;
+                progress[0] = pNow;
+
+                chev.setRotation(180f * pNow);
+                float botRad = Ui.dp(24f - 16f * pNow);
+                headerBg.setCornerRadii(new float[]{topRad, topRad, topRad, topRad, botRad, botRad, botRad, botRad});
+
+                plp.height = Math.round(prevStartH + (prevEndH - prevStartH) * t);
+                previewBox.setAlpha(Math.max(0f, Math.min(1f, 1f - pNow * 2.2f)));
+                previewBox.setLayoutParams(plp);
+
+                clp.height = Math.round(childStartH + (childEndH - childStartH) * t);
+                clp.topMargin = Math.round(gapPx * pNow);
+                childrenBox.setAlpha(Math.max(0f, Math.min(1f, pNow * 2.2f)));
+                childrenBox.setLayoutParams(clp);
+            });
+            a.addListener(new AnimatorListenerAdapter() {
+                boolean cancelled;
+
+                @Override
+                public void onAnimationCancel(Animator animation) {
+                    cancelled = true;
+                }
+
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    if (cancelled) {
+                        return;
+                    }
+                    progress[0] = endP;
+                    if (expand) {
+                        previewBox.setVisibility(View.GONE);
+                        plp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                        previewBox.setAlpha(1f);
+                        previewBox.setLayoutParams(plp);
+
+                        clp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                        clp.topMargin = Ui.dp(3);
+                        childrenBox.setAlpha(1f);
+                        childrenBox.setClipChildren(false);
+                        childrenBox.setLayoutParams(clp);
+                    } else {
+                        childrenBox.setVisibility(View.GONE);
+                        clp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                        clp.topMargin = 0;
+                        childrenBox.setAlpha(1f);
+                        childrenBox.setClipChildren(false);
+                        childrenBox.setLayoutParams(clp);
+
+                        plp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                        previewBox.setAlpha(1f);
+                        previewBox.setLayoutParams(plp);
+                        groupSwipe.setSwipeEnabled(true);
+                    }
+                    anim[0] = null;
+                }
+            });
+            anim[0] = a;
+            a.start();
+        };
+
+        headerCard.setOnClickListener(v -> toggle.run());
+        chev.setOnClickListener(v -> toggle.run());
+        return root;
     }
 
     // ---- actions ---------------------------------------------------------------------------

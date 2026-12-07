@@ -392,6 +392,7 @@ final class Widgets {
         Runnable onSettings;
         Runnable onSnooze;
         boolean dismissable;
+        boolean swipeEnabled = true;
 
         private final Pal pal;
         private View content;
@@ -430,13 +431,20 @@ final class Widgets {
             addView(content, new LayoutParams(Ui.MATCH, Ui.WRAP));
         }
 
+        void setSwipeEnabled(boolean enabled) {
+            swipeEnabled = enabled;
+            if (!enabled) {
+                snapClosed();
+            }
+        }
+
         private LinearLayout buildTray() {
             if (onSettings == null && onSnooze == null) {
                 return null;
             }
             LinearLayout row = Ui.row(getContext());
             row.setPadding(Ui.dp(8), 0, Ui.dp(8), 0);
-            row.setVisibility(INVISIBLE);
+            row.setVisibility(GONE);
             row.setAlpha(0f);
             if (onSettings != null) {
                 ImageView gear = Ui.iconButton(getContext(), R.drawable.ic_settings, pal.onScrim, pal.pill, pal.ripple);
@@ -470,7 +478,7 @@ final class Widgets {
                 return;
             }
             if (Math.abs(tx) < Ui.dp(4)) {
-                tray.setVisibility(INVISIBLE);
+                tray.setVisibility(GONE);
                 tray.setAlpha(0f);
                 return;
             }
@@ -537,7 +545,7 @@ final class Widgets {
 
         @Override
         public boolean onInterceptTouchEvent(MotionEvent e) {
-            if (content == null || (!dismissable && tray == null)) {
+            if (!swipeEnabled || content == null || (!dismissable && tray == null)) {
                 return false;
             }
             switch (e.getActionMasked()) {

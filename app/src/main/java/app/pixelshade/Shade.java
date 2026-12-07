@@ -70,6 +70,7 @@ final class Shade {
     private Pal pal;
     private NotifViews notifViews;
     private MediaCard media;
+    private String lastNotifSignature;
 
     // panel parts
     private LinearLayout content;
@@ -355,6 +356,7 @@ final class Shade {
 
     private void removePanel() {
         Widgets.SwipeCard.closeOpenTray();
+        lastNotifSignature = null;
         h.removeCallbacks(tileTick);
         h.removeCallbacks(brightnessTick);
         if (anim != null) {
@@ -784,20 +786,19 @@ final class Shade {
         refreshNotifications(false);
     }
 
-    void refreshNotifications(boolean animate) {
+    void refreshNotifications(boolean force) {
         if (panel == null) {
             return;
         }
+        List<NotifViews.Group> groups = notifViews.collect(NotifService.instance, locked, media.packages());
+        String sig = NotifService.instance == null ? "NO_ACCESS" : NotifViews.signature(groups, locked);
+        if (!force && sig.equals(lastNotifSignature)) {
+            return;
+        }
+        lastNotifSignature = sig;
         Widgets.SwipeCard.closeOpenTray();
         int sy = scroll.getScrollY();
-        if (animate) {
-            AutoTransition tr = new AutoTransition();
-            tr.setDuration(200);
-            tr.setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f));
-            TransitionManager.beginDelayedTransition(notifList, tr);
-        }
         notifList.removeAllViews();
-        List<NotifViews.Group> groups = notifViews.collect(NotifService.instance, locked, media.packages());
         if (NotifService.instance == null) {
             TextView t = Ui.text(ctx, 14, pal.onScrimVariant, 400);
             t.setText("Notification access is off for Pixel Shade.");
