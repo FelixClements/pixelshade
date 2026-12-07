@@ -1,0 +1,72 @@
+# PixelShade
+
+A Pixel-style notification shade and Quick Settings panel for ColorOS phones, without root.
+
+PixelShade draws its own Material You shade (notifications, quick settings tiles, brightness slider,
+media player) and blocks the ColorOS shade, so there is only ever one shade, including on the lock screen.
+
+> Unofficial hobby project. Not affiliated with Google, OPPO, OnePlus or realme.
+> Developed and tested on a realme 14 5G (RMX5070) running ColorOS 16 / Android 16 with a locked bootloader.
+> Other ColorOS / Android 15+ devices may work but are untested.
+
+## Features
+
+- Pull down from the top edge anywhere, including the lock screen.
+- Quick Settings: Wi-Fi, Bluetooth, Do Not Disturb, Flashlight, Auto-rotate, Battery Saver,
+  Airplane mode, Dark theme, Location, Mobile data. 2 rows collapsed, 4 rows expanded, swipe for more pages.
+- Brightness slider, Material You colours (light and dark).
+- Notifications: grouping, expand/collapse, actions, inline reply, swipe to dismiss, Clear all, silent section.
+- Media player card with album art and controls.
+- **Lock screen security:** notification content follows your lock-screen privacy settings; opening a
+  notification, network/location/airplane tiles, and Settings ask for your fingerprint/PIN first.
+  Harmless toggles (flashlight, DND, rotate, saver, dark theme) work without unlocking.
+- Fail-safe: the ColorOS shade is blocked with a token tied to the PixelShade process. If the app stops
+  or crashes, the original shade comes back automatically.
+
+## Requirements
+
+- Android 15+ (minSdk 35).
+- [Shizuku](https://github.com/RikkaApps/Shizuku) running (used to block the system shade and grant permissions).
+- ADB once, for setup.
+
+## Build
+
+```sh
+./gradlew assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Needs JDK 17+ and the Android SDK (set `sdk.dir` in `local.properties` or `ANDROID_HOME`).
+
+## Setup
+
+1. Start Shizuku.
+2. Open **PixelShade**, tap **Grant Shizuku access**, then **Finish setup with Shizuku**
+   (enables the accessibility service and notification access, and grants the needed permissions).
+3. Turn on **Replace the ColorOS shade**.
+
+To go back to the ColorOS shade, turn that switch off (or just force-stop / uninstall the app).
+
+You can also open the shade from a launcher gesture by pointing it at `app.pixelshade/.OpenShadeActivity`
+(add the extra `mode=qs` to open Quick Settings directly).
+
+## How it works
+
+- An `AccessibilityService` adds a thin touch strip at the top of the screen and draws the panel as an
+  accessibility overlay (allowed above the lock screen).
+- The ColorOS shade is disabled with `IStatusBarService.disable(DISABLE_EXPAND)` through Shizuku.
+- ColorOS's system gesture monitors steal top-edge swipes after a few frames, so a cancelled swipe opens the
+  panel fully instead of following the finger.
+- Toggles use the same shell commands as `adb shell` (`cmd wifi`, `svc bluetooth`, `cmd notification`, ...).
+- Unlock prompts use `KeyguardManager.requestDismissKeyguard` from a transparent activity, requested only once
+  that activity has focus (ColorOS cancels the bouncer otherwise).
+
+## Known limitations
+
+- The panel can't follow your finger while pulling down (ColorOS takes over the gesture); it animates open.
+- The top strip may catch touches at the very top edge in fullscreen apps.
+- Only the built-in tiles listed above; third-party Quick Settings tiles are not supported.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
