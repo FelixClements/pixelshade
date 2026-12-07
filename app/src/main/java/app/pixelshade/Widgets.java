@@ -68,9 +68,10 @@ final class Widgets {
             label.setTextColor(fg);
             secondary.setText(t.secondary);
             secondary.setTextColor(fg2);
+            secondary.setVisibility(t.secondary == null ? GONE : VISIBLE);
             chevron.setVisibility(t.detail ? VISIBLE : GONE);
             chevron.setImageTintList(ColorStateList.valueOf(fg));
-            setContentDescription(t.label + ", " + t.secondary);
+            setContentDescription(t.secondary == null ? t.label : t.label + ", " + t.secondary);
         }
     }
 

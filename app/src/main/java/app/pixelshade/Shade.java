@@ -302,6 +302,7 @@ final class Shade {
         pal = new Pal(ctx);
         notifViews = new NotifViews(this, ctx, pal);
         media = new MediaCard(this, ctx, pal);
+        tiles.reload();
         tiles.refresh();
         build();
         Rect b = panelBounds();
@@ -506,6 +507,11 @@ final class Shade {
             closeNow();
             svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG);
         });
+        ImageView edit = Ui.iconButton(ctx, R.drawable.ic_edit, pal.onScrim, pal.tileOff, pal.ripple);
+        edit.setContentDescription("Edit tiles");
+        edit.setOnClickListener(v -> startUnlocked(new Intent(svc, EditTilesActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+        qsFooter.addView(edit, Ui.lp(Ui.dp(48), Ui.dp(48), 0, 0, Ui.dp(10), 0));
         qsFooter.addView(settings, Ui.lp(Ui.dp(48), Ui.dp(48), 0, 0, Ui.dp(10), 0));
         qsFooter.addView(power, Ui.lp(Ui.dp(48), Ui.dp(48)));
         qs.addView(qsFooter, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(14), 0, 0));
@@ -611,6 +617,10 @@ final class Shade {
     }
 
     private void onTileClick(Tiles.Tile t) {
+        if (t.action) {
+            runAction(t);
+            return;
+        }
         if (t.sensitive && UnlockActivity.locked(svc)) {
             closeNow();
             UnlockActivity.runUnlocked(svc, () -> {
@@ -623,6 +633,40 @@ final class Shade {
         bindTiles();
         h.postDelayed(this::refreshTiles, 700);
         h.postDelayed(this::refreshTiles, 2000);
+    }
+
+    /** One-shot tiles: screenshot, lock, and the ones that open an app. */
+    private void runAction(Tiles.Tile t) {
+        switch (t.id) {
+            case "screenshot":
+                closeNow();
+                // Wait for the panel to be gone so it isn't in the picture.
+                h.postDelayed(() -> svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT), 450);
+                break;
+            case "lock":
+                closeNow();
+                svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN);
+                break;
+            case "camera":
+                if (UnlockActivity.locked(svc)) {
+                    // The secure camera opens over the lock screen without unlocking, like the lock-screen shortcut.
+                    closeNow();
+                    try {
+                        svc.startActivity(Tiles.launchIntent("camera", true), NotifViews.balOptions());
+                    } catch (Throwable e) {
+                        Log.w(Shell.TAG, "camera", e);
+                    }
+                    break;
+                }
+                startUnlocked(Tiles.launchIntent("camera", false));
+                break;
+            default: {
+                Intent i = Tiles.launchIntent(t.id, false);
+                if (i != null) {
+                    startUnlocked(i);
+                }
+            }
+        }
     }
 
     void refreshMedia() {

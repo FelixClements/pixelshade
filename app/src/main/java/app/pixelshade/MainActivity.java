@@ -88,6 +88,11 @@ public class MainActivity extends Activity {
         });
         root.addView(test);
 
+        Button edit = new Button(this);
+        edit.setText("Edit tiles");
+        edit.setOnClickListener(v -> startActivity(new Intent(this, EditTilesActivity.class)));
+        root.addView(edit);
+
         Button notify = new Button(this);
         notify.setText("Send a test notification");
         notify.setOnClickListener(v -> postTest());

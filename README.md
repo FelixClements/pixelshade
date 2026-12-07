@@ -12,14 +12,24 @@ media player) and blocks the ColorOS shade, so there is only ever one shade, inc
 ## Features
 
 - Pull down from the top edge anywhere, including the lock screen.
-- Quick Settings: Wi-Fi, Bluetooth, Do Not Disturb, Flashlight, Auto-rotate, Battery Saver,
-  Airplane mode, Dark theme, Location, Mobile data. 2 rows collapsed, 4 rows expanded, swipe for more pages.
+- 30 Quick Settings tiles, 2 rows collapsed, 4 rows expanded, swipe for more pages:
+  - **Connectivity:** Wi-Fi, Bluetooth, Airplane mode, Mobile data, Hotspot, NFC, Data Saver, Location.
+  - **Privacy:** Camera access, Microphone access (Android's sensor privacy switches).
+  - **Display:** Dark theme, Night Light, Extra dim, Colour inversion, Colour correction, Adaptive brightness,
+    Auto-rotate, Stay awake (screen timeout "never", restores your old timeout when turned off).
+  - **Sound & system:** Sound mode (Ring / Vibrate / Silent), Do Not Disturb, Flashlight, Battery Saver,
+    Auto-sync, Wireless debugging.
+  - **Shortcuts:** Screenshot, Lock screen, Scan QR code, Camera (opens the secure camera on the lock screen),
+    Alarm, Calculator.
+- Tile editor: tap the pencil in the expanded panel (or **Edit tiles** in the app) to reorder, hide and
+  restore tiles. Long-press a tile to open its settings page.
 - Brightness slider, Material You colours (light and dark).
 - Notifications: grouping, expand/collapse, actions, inline reply, swipe to dismiss, Clear all, silent section.
 - Media player card with album art and controls.
 - **Lock screen security:** notification content follows your lock-screen privacy settings; opening a
-  notification, network/location/airplane tiles, and Settings ask for your fingerprint/PIN first.
-  Harmless toggles (flashlight, DND, rotate, saver, dark theme) work without unlocking.
+  notification, the network, location, privacy and debugging tiles, app shortcuts and Settings ask for
+  your fingerprint/PIN first. Harmless toggles (flashlight, DND, rotate, saver, display tiles, sound mode,
+  screenshot, lock) work without unlocking. The Camera tile opens the secure camera, which can't see your gallery.
 - Fail-safe: the ColorOS shade is blocked with a token tied to the PixelShade process. If the app stops
   or crashes, the original shade comes back automatically.
 
@@ -57,7 +67,11 @@ You can also open the shade from a launcher gesture by pointing it at `app.pixel
 - The ColorOS shade is disabled with `IStatusBarService.disable(DISABLE_EXPAND)` through Shizuku.
 - ColorOS's system gesture monitors steal top-edge swipes after a few frames, so a cancelled swipe opens the
   panel fully instead of following the finger.
-- Toggles use the same shell commands as `adb shell` (`cmd wifi`, `svc bluetooth`, `cmd notification`, ...).
+- Toggles use the same shell commands as `adb shell` (`cmd wifi`, `svc bluetooth`, `cmd notification`,
+  `cmd sensor_privacy`, `cmd audio`, `cmd netpolicy`, ...). NFC and Hotspot call `INfcAdapter` and
+  `ITetheringConnector` directly over binder as the shell user, because `svc nfc` is refused on ColorOS 16.
+- Settings ColorOS refuses from apps (e.g. `screen_off_timeout`) or hides (e.g. `reduce_bright_colors_activated`)
+  fall back to `settings get/put` through Shizuku.
 - Unlock prompts use `KeyguardManager.requestDismissKeyguard` from a transparent activity, requested only once
   that activity has focus (ColorOS cancels the bouncer otherwise).
 
@@ -66,6 +80,7 @@ You can also open the shade from a launcher gesture by pointing it at `app.pixel
 - The panel can't follow your finger while pulling down (ColorOS takes over the gesture); it animates open.
 - The top strip may catch touches at the very top edge in fullscreen apps.
 - Only the built-in tiles listed above; third-party Quick Settings tiles are not supported.
+- No Screen record or Cast tile: ColorOS 16 doesn't expose a public screen for either.
 
 ## License
 
