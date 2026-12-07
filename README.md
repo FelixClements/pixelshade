@@ -37,7 +37,7 @@ media player) and blocks the ColorOS shade, so there is only ever one shade, inc
   the level you let go at becomes the new auto level, and the slider moves as auto brightness adjusts.
 - Material You colours (light and dark).
 - Notifications: grouping, expand/collapse, actions, inline reply, swipe to dismiss, Clear all, silent section.
-- Media player card with album art and controls.
+- Pixel-style media player: album art with colours taken from the art, squiggly seek bar with times (drag to seek), morphing play/pause button, the app's own actions (rewind, skip, speed…) when it has no previous/next, an output chip that opens the system output switcher, and a swipeable carousel with page dots when several apps play media.
 - **Lock screen security:** notification content follows your lock-screen privacy settings; opening a
   notification, the network, location, privacy and debugging tiles, app shortcuts and Settings ask for
   your fingerprint/PIN first. Harmless toggles (flashlight, DND, rotate, saver, display tiles, sound mode,

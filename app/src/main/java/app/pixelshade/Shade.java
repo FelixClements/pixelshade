@@ -687,12 +687,16 @@ final class Shade {
         if (panel == null || media == null) {
             return;
         }
-        mediaHolder.removeAllViews();
-        View card = media.build(false, locked);
+        // The players are updated in place, so the carousel page and the seek bar wave survive updates.
+        View card = media.update(locked);
         if (card != null) {
-            mediaHolder.addView(card, new FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP));
+            if (card.getParent() != mediaHolder) {
+                mediaHolder.removeAllViews();
+                mediaHolder.addView(card, new FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP));
+            }
             ((LinearLayout.LayoutParams) mediaHolder.getLayoutParams()).topMargin = Ui.dp(12);
         } else {
+            mediaHolder.removeAllViews();
             ((LinearLayout.LayoutParams) mediaHolder.getLayoutParams()).topMargin = 0;
         }
         mediaHolder.requestLayout();
