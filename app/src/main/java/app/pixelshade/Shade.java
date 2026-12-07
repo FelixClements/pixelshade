@@ -18,10 +18,13 @@ import android.os.Looper;
 import android.provider.AlarmClock;
 import android.provider.Settings;
 import android.text.format.DateFormat;
+import android.transition.AutoTransition;
+import android.transition.TransitionManager;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.ContextThemeWrapper;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
@@ -70,9 +73,11 @@ final class Shade {
 
     // panel parts
     private LinearLayout content;
+    private View headerRow;
     private TextClock clock;
     private TextView battery;
     private ImageView lockIcon;
+    private FrameLayout sliderWrap;
     private Widgets.Slider slider;
     private Widgets.TilePager pager;
     private final List<Widgets.TileView> tileViews = new ArrayList<>();
@@ -80,6 +85,7 @@ final class Shade {
     private LinearLayout dots;
     private FrameLayout mediaHolder;
     private ScrollView scroll;
+    private LinearLayout scrollBody;
     private LinearLayout notifList;
 
     private final Runnable tileTick = new Runnable() {
@@ -348,6 +354,7 @@ final class Shade {
     }
 
     private void removePanel() {
+        Widgets.SwipeCard.closeOpenTray();
         h.removeCallbacks(tileTick);
         h.removeCallbacks(brightnessTick);
         if (anim != null) {
@@ -441,23 +448,55 @@ final class Shade {
         if (pager == null) {
             return;
         }
+        if (qsFraction > 0.01f && scroll != null && scroll.getScrollY() > 0) {
+            scroll.scrollTo(0, 0);
+        }
+        // Brightness slider: hidden on first swipe (real Pixel), smoothly unfolds in Full QS.
+        if (sliderWrap != null) {
+            LinearLayout.LayoutParams slp = (LinearLayout.LayoutParams) sliderWrap.getLayoutParams();
+            int sh = Math.round(Ui.dp(48) * qsFraction);
+            int sb = Math.round(Ui.dp(12) * qsFraction);
+            sliderWrap.setVisibility(qsFraction > 0.02f ? View.VISIBLE : View.GONE);
+            sliderWrap.setAlpha(Math.max(0f, (qsFraction - 0.1f) / 0.9f));
+            if (slp.height != sh || slp.bottomMargin != sb) {
+                slp.height = sh;
+                slp.bottomMargin = sb;
+                sliderWrap.setLayoutParams(slp);
+            }
+        }
         pager.setRows(2f + 2f * qsFraction);
         pager.pagingEnabled = qsFraction >= 1f;
         if (qsFraction < 1f && pager.page() != 0) {
             pager.setPage(0, false);
         }
-        qsFooter.setVisibility(qsFraction > 0f ? View.VISIBLE : View.GONE);
-        qsFooter.setAlpha(qsFraction);
-        scroll.setAlpha(1f - qsFraction);
-        scroll.setTranslationY(qsFraction * Ui.dp(120));
-        scroll.setVisibility(qsFraction >= 1f ? View.INVISIBLE : View.VISIBLE);
-        mediaHolder.setAlpha(1f);
-        clock.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f + 33f * qsFraction);
+        if (qsFooter != null) {
+            LinearLayout.LayoutParams flp = (LinearLayout.LayoutParams) qsFooter.getLayoutParams();
+            int fh = Math.round(Ui.dp(48) * qsFraction);
+            int ft = Math.round(Ui.dp(14) * qsFraction);
+            qsFooter.setVisibility(qsFraction > 0.02f ? View.VISIBLE : View.GONE);
+            qsFooter.setAlpha(qsFraction);
+            if (flp.height != fh || flp.topMargin != ft) {
+                flp.height = fh;
+                flp.topMargin = ft;
+                qsFooter.setLayoutParams(flp);
+            }
+        }
+        if (media != null) {
+            media.setQsFraction(qsFraction);
+        }
+        if (notifList != null) {
+            notifList.setAlpha(Math.max(0f, 1f - qsFraction * 1.4f));
+            notifList.setVisibility(qsFraction >= 0.99f ? View.GONE : View.VISIBLE);
+        }
+        clock.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f + 31f * qsFraction);
     }
 
     private void animateQs(float target) {
         if (qsAnim != null) {
             qsAnim.cancel();
+        }
+        if (panel != null && Math.abs(target - qsFraction) > 0.15f) {
+            Ui.haptic(panel, HapticFeedbackConstants.CLOCK_TICK);
         }
         qsAnim = ValueAnimator.ofFloat(qsFraction, target);
         qsAnim.setDuration(Math.round(300 * Math.abs(target - qsFraction)) + 60);
@@ -471,25 +510,40 @@ final class Shade {
     private void build() {
         panel = new Panel(ctx);
         content = Ui.column(ctx);
-        content.setPadding(0, statusBarHeight() + Ui.dp(8), 0, 0);
+        content.setPadding(0, statusBarHeight() + Ui.dp(6), 0, 0);
         panel.addView(content, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
 
-        content.addView(header(), Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(24), 0, Ui.dp(20), Ui.dp(16)));
+        headerRow = header();
+        content.addView(headerRow, Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(24), 0, Ui.dp(20), Ui.dp(12)));
+
+        // Unified scroll container: QS tiles + media player + notifications scroll together smoothly
+        // under the pinned compact header, so QS and media get out of the way when reading notifications.
+        scroll = new ScrollView(ctx);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scrollBody = Ui.column(ctx);
+        scrollBody.setClipChildren(false);
+        scrollBody.setClipToPadding(false);
 
         LinearLayout qs = Ui.column(ctx);
-        qs.setClickable(true);
+        qs.setClipChildren(true);
+        qs.setClipToPadding(true);
+        sliderWrap = new FrameLayout(ctx);
         slider = new Widgets.Slider(ctx, pal);
         slider.setPos(tiles.brightness());
         slider.listener = (pos, done) -> tiles.setBrightness(pos, done);
-        qs.addView(slider, Ui.lp(Ui.MATCH, Ui.WRAP, 0, 0, 0, Ui.dp(12)));
+        sliderWrap.addView(slider, new FrameLayout.LayoutParams(Ui.MATCH, Ui.dp(48)));
+        qs.addView(sliderWrap, Ui.lp(Ui.MATCH, 0));
 
         pager = new Widgets.TilePager(ctx);
         tileViews.clear();
         for (Tiles.Tile t : tiles.list) {
             Widgets.TileView tv = new Widgets.TileView(ctx, pal);
             tv.bind(t);
-            tv.setOnClickListener(v -> onTileClick(t));
+            tv.setOnClickListener(v -> onTileClick(v, t));
             tv.setOnLongClickListener(v -> {
+                Ui.haptic(v, HapticFeedbackConstants.LONG_PRESS);
                 Intent i = Tiles.settingsIntent(t);
                 if (i != null) {
                     startUnlocked(i);
@@ -497,6 +551,7 @@ final class Shade {
                 return true;
             });
             tv.chevron.setOnClickListener(v -> {
+                Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
                 Intent i = Tiles.settingsIntent(t);
                 if (i != null) {
                     startUnlocked(i);
@@ -514,40 +569,48 @@ final class Shade {
         qsFooter.addView(dots, Ui.lp(0, Ui.WRAP, 1));
         ImageView settings = Ui.iconButton(ctx, R.drawable.ic_settings, pal.onScrim, pal.tileOff, pal.ripple);
         settings.setContentDescription("Settings");
-        settings.setOnClickListener(v -> startUnlocked(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+        settings.setOnClickListener(v -> {
+            Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
+            startUnlocked(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        });
         ImageView power = Ui.iconButton(ctx, R.drawable.ic_power, pal.onScrim, pal.tileOff, pal.ripple);
         power.setContentDescription("Power menu");
         power.setOnClickListener(v -> {
+            Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
             closeNow();
             svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG);
         });
         ImageView edit = Ui.iconButton(ctx, R.drawable.ic_edit, pal.onScrim, pal.tileOff, pal.ripple);
         edit.setContentDescription("Edit tiles");
-        edit.setOnClickListener(v -> startUnlocked(new Intent(svc, EditTilesActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+        edit.setOnClickListener(v -> {
+            Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
+            startUnlocked(new Intent(svc, EditTilesActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        });
         qsFooter.addView(edit, Ui.lp(Ui.dp(48), Ui.dp(48), 0, 0, Ui.dp(10), 0));
         qsFooter.addView(settings, Ui.lp(Ui.dp(48), Ui.dp(48), 0, 0, Ui.dp(10), 0));
         qsFooter.addView(power, Ui.lp(Ui.dp(48), Ui.dp(48)));
-        qs.addView(qsFooter, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(14), 0, 0));
+        qs.addView(qsFooter, Ui.lp(Ui.MATCH, 0));
         updateDots();
 
-        content.addView(qs, Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(16), 0, Ui.dp(16), 0));
+        scrollBody.addView(qs, Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(16), 0, Ui.dp(16), 0));
 
         mediaHolder = new FrameLayout(ctx);
-        content.addView(mediaHolder, Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(16), 0, Ui.dp(16), 0));
+        mediaHolder.setClipChildren(false);
+        mediaHolder.setClipToPadding(false);
+        scrollBody.addView(mediaHolder, Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(16), 0, Ui.dp(16), 0));
 
-        scroll = new ScrollView(ctx);
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.setFillViewport(true);
-        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         notifList = Ui.column(ctx);
-        notifList.setPadding(Ui.dp(16), Ui.dp(12), Ui.dp(16), Ui.dp(32));
+        notifList.setClipChildren(false);
+        notifList.setClipToPadding(false);
+        notifList.setPadding(Ui.dp(16), Ui.dp(12), Ui.dp(16), Ui.dp(36));
         notifList.setOnClickListener(v -> close());
-        scroll.addView(notifList, new FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP));
+        scrollBody.addView(notifList, Ui.lp(Ui.MATCH, Ui.WRAP));
+
+        scroll.addView(scrollBody, new FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP));
         content.addView(scroll, Ui.lp(Ui.MATCH, 0, 1));
 
         refreshMedia();
-        refreshNotifications();
+        refreshNotifications(false);
     }
 
     private View header() {
@@ -630,12 +693,14 @@ final class Shade {
         bindTiles();
     }
 
-    private void onTileClick(Tiles.Tile t) {
+    private void onTileClick(View v, Tiles.Tile t) {
         if (t.action) {
+            Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
             runAction(t);
             return;
         }
         if (t.sensitive && UnlockActivity.locked(svc)) {
+            Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
             closeNow();
             UnlockActivity.runUnlocked(svc, () -> {
                 tiles.refresh();
@@ -643,6 +708,7 @@ final class Shade {
             });
             return;
         }
+        Ui.haptic(v, t.on ? HapticFeedbackConstants.TOGGLE_OFF : HapticFeedbackConstants.TOGGLE_ON);
         tiles.toggle(t);
         bindTiles();
         h.postDelayed(this::refreshTiles, 700);
@@ -683,6 +749,18 @@ final class Shade {
         }
     }
 
+    void onMediaDismissed() {
+        if (panel == null || scrollBody == null) {
+            return;
+        }
+        AutoTransition tr = new AutoTransition();
+        tr.setDuration(200);
+        tr.setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f));
+        TransitionManager.beginDelayedTransition(scrollBody, tr);
+        refreshMedia();
+        refreshNotifications(false);
+    }
+
     void refreshMedia() {
         if (panel == null || media == null) {
             return;
@@ -694,7 +772,7 @@ final class Shade {
                 mediaHolder.removeAllViews();
                 mediaHolder.addView(card, new FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP));
             }
-            ((LinearLayout.LayoutParams) mediaHolder.getLayoutParams()).topMargin = Ui.dp(12);
+            ((LinearLayout.LayoutParams) mediaHolder.getLayoutParams()).topMargin = Ui.dp(10);
         } else {
             mediaHolder.removeAllViews();
             ((LinearLayout.LayoutParams) mediaHolder.getLayoutParams()).topMargin = 0;
@@ -703,10 +781,21 @@ final class Shade {
     }
 
     void refreshNotifications() {
+        refreshNotifications(false);
+    }
+
+    void refreshNotifications(boolean animate) {
         if (panel == null) {
             return;
         }
+        Widgets.SwipeCard.closeOpenTray();
         int sy = scroll.getScrollY();
+        if (animate) {
+            AutoTransition tr = new AutoTransition();
+            tr.setDuration(200);
+            tr.setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f));
+            TransitionManager.beginDelayedTransition(notifList, tr);
+        }
         notifList.removeAllViews();
         List<NotifViews.Group> groups = notifViews.collect(NotifService.instance, locked, media.packages());
         if (NotifService.instance == null) {
@@ -720,19 +809,58 @@ final class Shade {
             TextView t = Ui.text(ctx, 15, pal.onScrimVariant, 400);
             t.setText("No notifications");
             t.setGravity(Gravity.CENTER);
-            notifList.addView(t, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(28), 0, 0));
+            notifList.addView(t, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(28), 0, Ui.dp(16)));
+            LinearLayout emptyFooter = Ui.row(ctx);
+            emptyFooter.setGravity(Gravity.CENTER);
+            TextView history = pill("History");
+            history.setOnClickListener(v -> {
+                Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
+                openHistory();
+            });
+            emptyFooter.addView(history);
+            notifList.addView(emptyFooter, Ui.lp(Ui.MATCH, Ui.WRAP));
             return;
         }
+
+        boolean convHeader = false;
+        boolean alertHeader = false;
         boolean silentHeader = false;
         boolean anyClearable = false;
         boolean firstAlerting = true;
+        List<String> clearableSilentKeys = new ArrayList<>();
+        for (NotifViews.Group g : groups) {
+            if (g.silent) {
+                for (NotifViews.Item it : g.items) {
+                    if (it.sbn.isClearable()) {
+                        clearableSilentKeys.add(it.sbn.getKey());
+                    }
+                }
+            }
+        }
+
         for (int i = 0; i < groups.size(); i++) {
             NotifViews.Group g = groups.get(i);
-            if (g.silent && !silentHeader) {
+            if (!g.silent && g.conversation && !convHeader) {
+                convHeader = true;
+                notifList.addView(sectionHeader("Conversations", null),
+                        Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(6), Ui.dp(2), Ui.dp(4), Ui.dp(8)));
+            } else if (!g.silent && !g.conversation && convHeader && !alertHeader) {
+                alertHeader = true;
+                notifList.addView(sectionHeader("Notifications", null),
+                        Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(6), Ui.dp(12), Ui.dp(4), Ui.dp(8)));
+            } else if (g.silent && !silentHeader) {
                 silentHeader = true;
-                TextView hd = Ui.line(ctx, 14, pal.onScrim, 500);
-                hd.setText("Silent");
-                notifList.addView(hd, Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(8), i == 0 ? Ui.dp(4) : Ui.dp(16), 0, Ui.dp(10)));
+                Runnable clearSilent = clearableSilentKeys.isEmpty() ? null : () -> {
+                    NotifService ns = NotifService.instance;
+                    if (ns != null) {
+                        try {
+                            ns.cancelNotifications(clearableSilentKeys.toArray(new String[0]));
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                };
+                notifList.addView(sectionHeader("Silent", clearSilent),
+                        Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(6), i == 0 ? Ui.dp(2) : Ui.dp(14), Ui.dp(4), Ui.dp(8)));
             }
             if (firstAlerting && !locked && g.items.size() == 1 && !notifViews.expanded.contains("!" + g.key)) {
                 // Like the Pixel, the newest notification starts expanded.
@@ -744,16 +872,29 @@ final class Shade {
                 anyClearable |= it.sbn.isClearable();
             }
             View card = notifViews.card(g, locked);
-            notifList.addView(card, Ui.lp(Ui.MATCH, Ui.WRAP, 0, 0, 0, Ui.dp(4)));
+            notifList.addView(card, Ui.lp(Ui.MATCH, Ui.WRAP, 0, 0, 0, Ui.dp(5)));
         }
+
         LinearLayout footer = Ui.row(ctx);
+        TextView history = pill("History");
+        history.setOnClickListener(v -> {
+            Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
+            openHistory();
+        });
+        footer.addView(history, Ui.lp(Ui.WRAP, Ui.WRAP, 0, 0, Ui.dp(8), 0));
+
         TextView manage = pill("Manage");
-        manage.setOnClickListener(v -> startUnlocked(new Intent("android.settings.NOTIFICATION_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+        manage.setOnClickListener(v -> {
+            Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
+            startUnlocked(new Intent("android.settings.NOTIFICATION_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        });
         footer.addView(manage);
+
         footer.addView(new View(ctx), Ui.lp(0, 1, 1));
         if (anyClearable) {
             TextView clear = pill("Clear all");
             clear.setOnClickListener(v -> {
+                Ui.haptic(v, HapticFeedbackConstants.CONFIRM);
                 NotifService ns = NotifService.instance;
                 if (ns != null) {
                     try {
@@ -766,13 +907,41 @@ final class Shade {
             footer.addView(clear);
         }
         notifList.addView(footer, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(12), 0, 0));
-        scroll.post(() -> scroll.scrollTo(0, sy));
+        if (sy > 0) {
+            scroll.post(() -> scroll.scrollTo(0, sy));
+        }
+    }
+
+    private View sectionHeader(String title, Runnable onClear) {
+        LinearLayout row = Ui.row(ctx);
+        TextView hd = Ui.line(ctx, 13.5f, pal.onScrim, 500);
+        hd.setText(title);
+        row.addView(hd, Ui.lp(0, Ui.WRAP, 1));
+        if (onClear != null) {
+            ImageView x = Ui.iconButton(ctx, R.drawable.ic_close, pal.onScrim, Ui.alpha(pal.onScrim, 0.10f), pal.ripple);
+            x.setPadding(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(6));
+            x.setContentDescription("Clear " + title.toLowerCase(Locale.ROOT) + " notifications");
+            x.setOnClickListener(v -> {
+                Ui.haptic(v, HapticFeedbackConstants.CONFIRM);
+                onClear.run();
+            });
+            row.addView(x, Ui.lp(Ui.dp(28), Ui.dp(28)));
+        }
+        return row;
+    }
+
+    private void openHistory() {
+        Intent i = new Intent("android.settings.NOTIFICATION_HISTORY").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (i.resolveActivity(svc.getPackageManager()) == null) {
+            i = new Intent("android.settings.NOTIFICATION_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        startUnlocked(i);
     }
 
     private TextView pill(String s) {
-        TextView t = Ui.line(ctx, 14, pal.onPill, 500);
+        TextView t = Ui.line(ctx, 13.5f, pal.onPill, 500);
         t.setText(s);
-        t.setPadding(Ui.dp(18), Ui.dp(10), Ui.dp(18), Ui.dp(10));
+        t.setPadding(Ui.dp(16), Ui.dp(9), Ui.dp(16), Ui.dp(9));
         t.setBackground(Ui.ripple(pal.pill, 20, pal.ripple));
         return t;
     }
@@ -826,7 +995,8 @@ final class Shade {
         private float dx0;
         private float dy0;
         private int mode;
-        private boolean downInQs;
+        private boolean downInHeader;
+        private boolean downAtBottomEdge;
         private float startQs;
         private VelocityTracker pvt;
         private final android.graphics.drawable.ColorDrawable scrim;
@@ -881,12 +1051,12 @@ final class Shade {
                 return NONE;
             }
             if (qsFraction >= 1f) {
-                return dy < 0 ? COLLAPSE_QS : NONE;
+                return dy < 0 && !scroll.canScrollVertically(1) ? COLLAPSE_QS : NONE;
             }
-            if (dy > 0 && (downInQs || !scroll.canScrollVertically(-1))) {
+            if (dy > 0 && (downInHeader || !scroll.canScrollVertically(-1))) {
                 return EXPAND_QS;
             }
-            if (dy < 0 && (downInQs || !scroll.canScrollVertically(1))) {
+            if (dy < 0 && (downInHeader || downAtBottomEdge || !scroll.canScrollVertically(1))) {
                 return CLOSE;
             }
             return NONE;
@@ -897,8 +1067,10 @@ final class Shade {
             dy0 = e.getRawY();
             mode = NONE;
             int[] loc = new int[2];
-            mediaHolder.getLocationOnScreen(loc);
-            downInQs = e.getRawY() < loc[1] + mediaHolder.getHeight();
+            headerRow.getLocationOnScreen(loc);
+            downInHeader = e.getRawY() < loc[1] + headerRow.getHeight();
+            getLocationOnScreen(loc);
+            downAtBottomEdge = e.getRawY() > loc[1] + getHeight() - Ui.dp(72);
             startQs = qsFraction;
             if (pvt != null) {
                 pvt.recycle();
@@ -920,6 +1092,7 @@ final class Shade {
                     pvt.addMovement(e);
                     mode = decide(e.getRawX() - dx0, e.getRawY() - dy0);
                     if (mode != NONE) {
+                        Widgets.SwipeCard.closeOpenTray();
                         dy0 = e.getRawY();
                         return true;
                     }

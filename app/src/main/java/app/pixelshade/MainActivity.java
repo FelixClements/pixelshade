@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 
@@ -17,6 +18,8 @@ import rikka.shizuku.Shizuku;
 public class MainActivity extends Activity {
     private TextView info;
     private Switch block;
+    private Switch pinMedia;
+    private Switch mediaLock;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -51,6 +54,20 @@ public class MainActivity extends Activity {
             }
         });
         root.addView(block);
+
+        pinMedia = new Switch(this);
+        pinMedia.setText("Pin media player");
+        pinMedia.setTextSize(16);
+        pinMedia.setPadding(0, Ui.dp(10), 0, 0);
+        pinMedia.setOnCheckedChangeListener((b, on) -> ShadeService.prefs(this).edit().putBoolean("pin_media", on).apply());
+        root.addView(pinMedia);
+
+        mediaLock = new Switch(this);
+        mediaLock.setText("Show media on lock screen");
+        mediaLock.setTextSize(16);
+        mediaLock.setPadding(0, Ui.dp(10), 0, Ui.dp(12));
+        mediaLock.setOnCheckedChangeListener((b, on) -> ShadeService.prefs(this).edit().putBoolean("media_lockscreen", on).apply());
+        root.addView(mediaLock);
 
         Button shizuku = new Button(this);
         shizuku.setText("Grant Shizuku access");
@@ -101,7 +118,9 @@ public class MainActivity extends Activity {
         notify.setOnClickListener(v -> postTest());
         root.addView(notify);
 
-        setContentView(root);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(root);
+        setContentView(sv);
         boolean night = (getResources().getConfiguration().uiMode
                 & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
         if (!night) {
@@ -150,6 +169,14 @@ public class MainActivity extends Activity {
                 Shell.background(() -> Shell.blockSystemShade(false));
             }
         });
+
+        pinMedia.setOnCheckedChangeListener(null);
+        pinMedia.setChecked(ShadeService.prefs(this).getBoolean("pin_media", false));
+        pinMedia.setOnCheckedChangeListener((b, on) -> ShadeService.prefs(this).edit().putBoolean("pin_media", on).apply());
+
+        mediaLock.setOnCheckedChangeListener(null);
+        mediaLock.setChecked(ShadeService.prefs(this).getBoolean("media_lockscreen", true));
+        mediaLock.setOnCheckedChangeListener((b, on) -> ShadeService.prefs(this).edit().putBoolean("media_lockscreen", on).apply());
     }
 
     private void postTest() {

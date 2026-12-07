@@ -2,6 +2,8 @@ package app.pixelshade;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
@@ -10,6 +12,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
@@ -35,6 +38,15 @@ final class Ui {
         return g;
     }
 
+    static GradientDrawable rect(int color, float topRadiusDp, float bottomRadiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        float t = dp(topRadiusDp);
+        float b = dp(bottomRadiusDp);
+        g.setCornerRadii(new float[]{t, t, t, t, b, b, b, b});
+        return g;
+    }
+
     static GradientDrawable oval(int color) {
         GradientDrawable g = new GradientDrawable();
         g.setShape(GradientDrawable.OVAL);
@@ -48,6 +60,40 @@ final class Ui {
 
     static Drawable ripple(int color, float radiusDp, int rippleColor) {
         return ripple(rect(color, radiusDp), rippleColor);
+    }
+
+    static Drawable ripple(int color, float topRadiusDp, float bottomRadiusDp, int rippleColor) {
+        return ripple(rect(color, topRadiusDp, bottomRadiusDp), rippleColor);
+    }
+
+    static void haptic(View v, int feedback) {
+        if (v != null) {
+            try {
+                v.performHapticFeedback(feedback);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** True for a silhouette status-bar icon (with transparency), false for a filled app icon square. */
+    static boolean isMask(Drawable d) {
+        try {
+            Bitmap b = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(b);
+            d.setBounds(0, 0, 24, 24);
+            d.draw(cv);
+            int clear = 0;
+            for (int y = 0; y < 24; y++) {
+                for (int x = 0; x < 24; x++) {
+                    if ((b.getPixel(x, y) >>> 24) < 100) {
+                        clear++;
+                    }
+                }
+            }
+            return clear > 24 * 24 / 5;
+        } catch (Throwable t) {
+            return true;
+        }
     }
 
     static int alpha(int color, float a) {

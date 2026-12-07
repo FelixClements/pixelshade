@@ -1,5 +1,7 @@
 package app.pixelshade;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
@@ -8,12 +10,14 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -100,6 +104,13 @@ final class Widgets {
             super(c);
             setClipChildren(true);
             setClipToPadding(true);
+            setClipToOutline(true);
+            setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, android.graphics.Outline outline) {
+                    outline.setRect(0, 0, view.getWidth(), view.getHeight());
+                }
+            });
             slop = ViewConfiguration.get(c).getScaledTouchSlop();
         }
 
@@ -285,6 +296,7 @@ final class Widgets {
         private final Drawable sun;
         private final RectF r = new RectF();
         private float pos;
+        private int edgeState;
         Listener listener;
         /** True while a finger is on the slider, so live updates don't fight the drag. */
         boolean dragging;
@@ -301,6 +313,14 @@ final class Widgets {
         void setPos(float p) {
             pos = Math.max(0f, Math.min(1f, p));
             invalidate();
+        }
+
+        private void checkEdge() {
+            int next = pos <= 0.001f ? -1 : pos >= 0.999f ? 1 : 0;
+            if (next != 0 && next != edgeState) {
+                Ui.haptic(this, HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE);
+            }
+            edgeState = next;
         }
 
         @Override
@@ -333,13 +353,16 @@ final class Widgets {
                 case MotionEvent.ACTION_DOWN:
                     getParent().requestDisallowInterceptTouchEvent(true);
                     dragging = true;
+                    edgeState = 0;
                     setPos(p);
+                    checkEdge();
                     if (listener != null) {
                         listener.onChange(pos, false);
                     }
                     return true;
                 case MotionEvent.ACTION_MOVE:
                     setPos(p);
+                    checkEdge();
                     if (listener != null) {
                         listener.onChange(pos, false);
                     }
@@ -347,6 +370,7 @@ final class Widgets {
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     dragging = false;
+                    edgeState = 0;
                     if (listener != null) {
                         listener.onChange(pos, true);
                     }
@@ -357,31 +381,175 @@ final class Widgets {
         }
     }
 
-    /** Wraps a notification card so it can be swiped sideways to dismiss it. */
+    /**
+     * Wraps a notification card with Pixel-style swipe physics: partial swipe reveals Snooze &
+     * Settings buttons behind the card, full swipe fires a haptic tick and animates height collapse.
+     */
     static final class SwipeCard extends FrameLayout {
+        private static SwipeCard openTray;
+
         Runnable onDismiss;
+        Runnable onSettings;
+        Runnable onSnooze;
         boolean dismissable;
+
+        private final Pal pal;
+        private View content;
+        private LinearLayout tray;
         private float downX;
         private float downY;
+        private float startTx;
         private boolean dragging;
+        private boolean crossedThreshold;
+        private int snappedSide; // -1 = shifted left, 0 = closed, +1 = shifted right
         private VelocityTracker vt;
         private final int slop;
 
-        SwipeCard(Context c) {
+        SwipeCard(Context c, Pal pal) {
             super(c);
+            this.pal = pal;
+            setClipChildren(false);
+            setClipToPadding(false);
             slop = ViewConfiguration.get(c).getScaledTouchSlop();
+        }
+
+        static void closeOpenTray() {
+            if (openTray != null) {
+                openTray.snapClosed();
+                openTray = null;
+            }
+        }
+
+        void setContent(View v) {
+            removeAllViews();
+            content = v;
+            tray = buildTray();
+            if (tray != null) {
+                addView(tray, new LayoutParams(Ui.WRAP, Ui.MATCH, Gravity.START | Gravity.CENTER_VERTICAL));
+            }
+            addView(content, new LayoutParams(Ui.MATCH, Ui.WRAP));
+        }
+
+        private LinearLayout buildTray() {
+            if (onSettings == null && onSnooze == null) {
+                return null;
+            }
+            LinearLayout row = Ui.row(getContext());
+            row.setPadding(Ui.dp(8), 0, Ui.dp(8), 0);
+            row.setVisibility(INVISIBLE);
+            row.setAlpha(0f);
+            if (onSettings != null) {
+                ImageView gear = Ui.iconButton(getContext(), R.drawable.ic_settings, pal.onScrim, pal.pill, pal.ripple);
+                gear.setContentDescription("Notification settings");
+                gear.setOnClickListener(v -> {
+                    Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
+                    snapClosed();
+                    onSettings.run();
+                });
+                row.addView(gear, Ui.lp(Ui.dp(42), Ui.dp(42), Ui.dp(4), 0, Ui.dp(4), 0));
+            }
+            if (onSnooze != null) {
+                ImageView snooze = Ui.iconButton(getContext(), R.drawable.ic_snooze, pal.onScrim, pal.pill, pal.ripple);
+                snooze.setContentDescription("Snooze notification");
+                snooze.setOnClickListener(v -> {
+                    Ui.haptic(v, HapticFeedbackConstants.CONFIRM);
+                    animateCollapse(onSnooze);
+                });
+                row.addView(snooze, Ui.lp(Ui.dp(42), Ui.dp(42), Ui.dp(4), 0, Ui.dp(4), 0));
+            }
+            return row;
+        }
+
+        private float trayWidth() {
+            int count = (onSettings != null ? 1 : 0) + (onSnooze != null ? 1 : 0);
+            return count == 0 ? 0f : Ui.dp(count * 50 + 16);
+        }
+
+        private void positionTray(float tx) {
+            if (tray == null) {
+                return;
+            }
+            if (Math.abs(tx) < Ui.dp(4)) {
+                tray.setVisibility(INVISIBLE);
+                tray.setAlpha(0f);
+                return;
+            }
+            LayoutParams lp = (LayoutParams) tray.getLayoutParams();
+            int wantGravity = (tx > 0 ? Gravity.START : Gravity.END) | Gravity.CENTER_VERTICAL;
+            if (lp.gravity != wantGravity) {
+                lp.gravity = wantGravity;
+                tray.setLayoutParams(lp);
+            }
+            tray.setVisibility(VISIBLE);
+            float tw = Math.max(1f, trayWidth());
+            tray.setAlpha(Math.min(1f, Math.abs(tx) / (tw * 0.7f)));
+        }
+
+        void snapClosed() {
+            if (content == null) {
+                return;
+            }
+            snappedSide = 0;
+            if (openTray == this) {
+                openTray = null;
+            }
+            content.animate().translationX(0f).alpha(1f).setDuration(200)
+                    .setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f))
+                    .setUpdateListener(a -> positionTray(content.getTranslationX()))
+                    .withEndAction(() -> positionTray(0f)).start();
+        }
+
+        void animateCollapse(Runnable end) {
+            if (openTray == this) {
+                openTray = null;
+            }
+            if (tray != null) {
+                tray.setVisibility(GONE);
+            }
+            int startH = getHeight();
+            if (startH <= 0) {
+                setVisibility(GONE);
+                if (end != null) {
+                    end.run();
+                }
+                return;
+            }
+            ViewGroup.LayoutParams lp = getLayoutParams();
+            ValueAnimator a = ValueAnimator.ofInt(startH, 0);
+            a.setDuration(170);
+            a.setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f));
+            a.addUpdateListener(an -> {
+                lp.height = (int) an.getAnimatedValue();
+                setLayoutParams(lp);
+                setAlpha(1f - an.getAnimatedFraction());
+            });
+            a.addListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    setVisibility(GONE);
+                    if (end != null) {
+                        end.run();
+                    }
+                }
+            });
+            a.start();
         }
 
         @Override
         public boolean onInterceptTouchEvent(MotionEvent e) {
-            if (!dismissable) {
+            if (content == null || (!dismissable && tray == null)) {
                 return false;
             }
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    if (openTray != null && openTray != this) {
+                        openTray.snapClosed();
+                    }
                     downX = e.getRawX();
                     downY = e.getRawY();
+                    startTx = content.getTranslationX();
                     dragging = false;
+                    crossedThreshold = false;
                     if (vt != null) {
                         vt.recycle();
                     }
@@ -389,16 +557,31 @@ final class Widgets {
                     vt.addMovement(e);
                     break;
                 case MotionEvent.ACTION_MOVE: {
-                    vt.addMovement(e);
+                    if (vt != null) {
+                        vt.addMovement(e);
+                    }
                     float dx = e.getRawX() - downX;
                     float dy = e.getRawY() - downY;
-                    if (Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                    if (Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy) * 1.4f) {
                         dragging = true;
+                        content.animate().cancel();
                         getParent().requestDisallowInterceptTouchEvent(true);
                         return true;
                     }
                     break;
                 }
+                case MotionEvent.ACTION_UP:
+                    if (snappedSide != 0 && !dragging) {
+                        // Tapping the shifted card closes the tray instead of opening the notification.
+                        float lx = e.getX();
+                        float tx = content.getTranslationX();
+                        boolean tappedCard = (tx > 0 && lx > tx) || (tx < 0 && lx < getWidth() + tx);
+                        if (tappedCard) {
+                            snapClosed();
+                            return true;
+                        }
+                    }
+                    break;
                 default:
                     break;
             }
@@ -407,18 +590,37 @@ final class Widgets {
 
         @Override
         public boolean onTouchEvent(MotionEvent e) {
-            if (!dragging) {
+            if (!dragging || content == null) {
                 return false;
             }
             if (vt != null) {
                 vt.addMovement(e);
             }
-            float dx = e.getRawX() - downX;
-            float w = getWidth();
+            float rawTx = startTx + (e.getRawX() - downX);
+            float w = Math.max(1f, getWidth());
+            float tw = trayWidth();
+            float tx = rawTx;
+            if (!dismissable && tw > 0) {
+                // Non-dismissable cards can peek open to reveal Settings, with rubber-band beyond.
+                float abs = Math.abs(rawTx);
+                if (abs > tw) {
+                    tx = Math.signum(rawTx) * (tw + (abs - tw) * 0.2f);
+                }
+            }
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_MOVE:
-                    setTranslationX(dx);
-                    setAlpha(1f - Math.min(1f, Math.abs(dx) / w) * 0.7f);
+                    content.setTranslationX(tx);
+                    if (dismissable) {
+                        float frac = Math.max(0f, (Math.abs(tx) - tw) / Math.max(1f, w - tw));
+                        content.setAlpha(1f - Math.min(1f, frac) * 0.65f);
+                        boolean past = Math.abs(tx) > w * 0.42f;
+                        if (past != crossedThreshold) {
+                            crossedThreshold = past;
+                            Ui.haptic(this, past ? HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
+                                    : HapticFeedbackConstants.GESTURE_THRESHOLD_DEACTIVATE);
+                        }
+                    }
+                    positionTray(tx);
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
@@ -426,17 +628,34 @@ final class Widgets {
                     if (vt != null) {
                         vt.computeCurrentVelocity(1000);
                         v = vt.getXVelocity();
+                        vt.recycle();
+                        vt = null;
                     }
-                    boolean out = Math.abs(dx) > w * 0.4f || (Math.abs(v) > 1200 && Math.signum(v) == Math.signum(dx));
+                    boolean out = dismissable && (Math.abs(tx) > w * 0.42f
+                            || (Math.abs(v) > Ui.dp(550) && Math.signum(v) == Math.signum(tx) && Math.abs(tx) > Ui.dp(28)));
                     if (out) {
-                        float dir = Math.signum(dx == 0 ? v : dx);
-                        animate().translationX(dir * w).alpha(0f).setDuration(180).withEndAction(() -> {
-                            if (onDismiss != null) {
-                                onDismiss.run();
-                            }
-                        }).start();
+                        if (!crossedThreshold) {
+                            Ui.haptic(this, HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE);
+                        }
+                        float dir = Math.signum(tx == 0 ? v : tx);
+                        if (tray != null) {
+                            tray.setVisibility(INVISIBLE);
+                        }
+                        content.animate().translationX(dir * w).alpha(0f).setDuration(160)
+                                .setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f))
+                                .withEndAction(() -> animateCollapse(onDismiss)).start();
+                    } else if (tw > 0 && Math.abs(tx) > tw * 0.55f
+                            && !(snappedSide != 0 && Math.signum(e.getRawX() - downX) == -snappedSide)) {
+                        // Snap open to partial-swipe detent revealing Settings & Snooze
+                        int side = tx >= 0 ? 1 : -1;
+                        snappedSide = side;
+                        openTray = this;
+                        Ui.haptic(this, HapticFeedbackConstants.CLOCK_TICK);
+                        content.animate().translationX(side * tw).alpha(1f).setDuration(200)
+                                .setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f))
+                                .setUpdateListener(a -> positionTray(content.getTranslationX())).start();
                     } else {
-                        animate().translationX(0).alpha(1f).setDuration(200).start();
+                        snapClosed();
                     }
                     dragging = false;
                     return true;

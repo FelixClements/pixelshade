@@ -2,7 +2,9 @@ package app.pixelshade;
 
 import android.app.ActivityOptions;
 import android.app.Notification;
+import android.app.NotificationChannel;
 import android.app.PendingIntent;
+import android.app.Person;
 import android.app.RemoteInput;
 import android.content.Context;
 import android.content.Intent;
@@ -11,8 +13,8 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Parcelable;
 import android.provider.Settings;
@@ -21,6 +23,7 @@ import android.service.notification.StatusBarNotification;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
@@ -40,18 +43,24 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Builds Pixel-style notification cards from the active notifications. */
+/** Builds Pixel-style notification cards: conversations, alerting, silent, expandable groups, swipe trays & inline guts. */
 final class NotifViews {
+    static final long SNOOZE_15M = 15 * 60_000L;
+    static final long SNOOZE_1H = 60 * 60_000L;
+    static final long SNOOZE_2H = 2 * 60 * 60_000L;
+
     static final class Item {
         StatusBarNotification sbn;
         NotificationListenerService.Ranking rank;
         boolean redact;
+        boolean conversation;
     }
 
     static final class Group {
         String key;
         final List<Item> items = new ArrayList<>();
         boolean silent;
+        boolean conversation;
     }
 
     private final Shade shade;
@@ -59,6 +68,7 @@ final class NotifViews {
     private final Pal p;
     private final PackageManager pm;
     final Set<String> expanded = new HashSet<>();
+    final Set<String> gutsKeys = new HashSet<>();
     private final Map<String, CharSequence> labels = new HashMap<>();
 
     NotifViews(Shade shade, Context c, Pal p) {
@@ -70,7 +80,7 @@ final class NotifViews {
 
     // ---- collecting ------------------------------------------------------------------------
 
-    /** Groups in shade order: alerting first, then silent. Media with a session is left out. */
+    /** Groups in Pixel shade order: Conversations, Alerting, then Silent. Active media sessions are excluded. */
     List<Group> collect(NotifService ns, boolean locked, Set<String> mediaPackages) {
         List<Group> out = new ArrayList<>();
         if (ns == null) {
@@ -97,7 +107,6 @@ final class NotifViews {
         for (StatusBarNotification s : active) {
             byKey.put(s.getKey(), s);
         }
-        // Which groups have real children (then their summary is hidden).
         Set<String> groupsWithChildren = new HashSet<>();
         for (StatusBarNotification s : active) {
             if (s.isGroup() && (s.getNotification().flags & Notification.FLAG_GROUP_SUMMARY) == 0) {
@@ -127,6 +136,7 @@ final class NotifViews {
             Item it = new Item();
             it.sbn = s;
             it.rank = r;
+            it.conversation = isConversation(s, r);
             if (locked) {
                 int vis = r.getChannel() != null ? r.getChannel().getLockscreenVisibility() : NotificationListenerService.Ranking.VISIBILITY_NO_OVERRIDE;
                 boolean channelPrivate = vis == Notification.VISIBILITY_PRIVATE;
@@ -147,12 +157,20 @@ final class NotifViews {
                 g = new Group();
                 g.key = gk;
                 g.silent = r.getImportance() <= android.app.NotificationManager.IMPORTANCE_LOW;
+                g.conversation = it.conversation;
                 groups.put(gk, g);
+            } else if (it.conversation) {
+                g.conversation = true;
             }
             g.items.add(it);
         }
         for (Group g : groups.values()) {
-            if (!g.silent) {
+            if (!g.silent && g.conversation) {
+                out.add(g);
+            }
+        }
+        for (Group g : groups.values()) {
+            if (!g.silent && !g.conversation) {
                 out.add(g);
             }
         }
@@ -164,7 +182,21 @@ final class NotifViews {
         return out;
     }
 
-    /** Android 15 marks notifications with one-time codes and similar as sensitive. */
+    private static boolean isConversation(StatusBarNotification s, NotificationListenerService.Ranking r) {
+        Notification n = s.getNotification();
+        Bundle x = n.extras;
+        if (Notification.MessagingStyle.class.getName().equals(x.getString(Notification.EXTRA_TEMPLATE))) {
+            return true;
+        }
+        if (x.containsKey(Notification.EXTRA_MESSAGES)) {
+            return true;
+        }
+        if (r != null && r.getChannel() != null && !TextUtils.isEmpty(r.getChannel().getConversationId())) {
+            return true;
+        }
+        return Notification.CATEGORY_MESSAGE.equals(n.category) && !TextUtils.isEmpty(n.getShortcutId());
+    }
+
     private static boolean sensitive(NotificationListenerService.Ranking r) {
         try {
             return (boolean) r.getClass().getMethod("hasSensitiveContent").invoke(r);
@@ -210,8 +242,6 @@ final class NotifViews {
 
     private View smallIcon(StatusBarNotification s) {
         FrameLayout f = new FrameLayout(c);
-        f.setBackground(Ui.oval(p.accent));
-        ImageView iv = new ImageView(c);
         Drawable d = null;
         try {
             Icon ic = s.getNotification().getSmallIcon();
@@ -220,14 +250,82 @@ final class NotifViews {
             }
         } catch (Throwable ignored) {
         }
-        if (d == null) {
-            d = c.getDrawable(R.drawable.ic_bell);
+        if (d != null && !Ui.isMask(d)) {
+            // ColorOS sometimes substitutes full-colour app icons: show un-tinted inside a circle.
+            ImageView iv = new ImageView(c);
+            iv.setImageDrawable(d);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            Ui.roundClip(f, 16);
+            f.addView(iv, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
+            return f;
         }
-        iv.setImageDrawable(d);
+        f.setBackground(Ui.oval(p.accent));
+        ImageView iv = new ImageView(c);
+        iv.setImageDrawable(d != null ? d : c.getDrawable(R.drawable.ic_bell));
         iv.setImageTintList(ColorStateList.valueOf(p.onAccent));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(Ui.dp(18), Ui.dp(18), Gravity.CENTER);
-        f.addView(iv, lp);
+        f.addView(iv, new FrameLayout.LayoutParams(Ui.dp(18), Ui.dp(18), Gravity.CENTER));
         return f;
+    }
+
+    private View conversationAvatar(Item it) {
+        Notification n = it.sbn.getNotification();
+        Drawable av = conversationPhoto(n);
+        if (av == null || it.redact) {
+            return smallIcon(it.sbn);
+        }
+        FrameLayout wrap = new FrameLayout(c);
+        ImageView photo = new ImageView(c);
+        photo.setImageDrawable(av);
+        photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        Ui.roundClip(photo, 20);
+        wrap.addView(photo, new FrameLayout.LayoutParams(Ui.dp(36), Ui.dp(36), Gravity.TOP | Gravity.START));
+
+        // Tiny app badge at bottom-right of the avatar, like Pixel conversations
+        FrameLayout badge = new FrameLayout(c);
+        GradientDrawable ring = Ui.oval(p.accent);
+        ring.setStroke(Ui.dp(1.5f), p.card);
+        badge.setBackground(ring);
+        Drawable small = null;
+        try {
+            Icon ic = n.getSmallIcon();
+            if (ic != null) {
+                small = ic.loadDrawable(c);
+            }
+        } catch (Throwable ignored) {
+        }
+        ImageView biv = new ImageView(c);
+        if (small != null && !Ui.isMask(small)) {
+            biv.setImageDrawable(small);
+            Ui.roundClip(badge, 8);
+            badge.addView(biv, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
+        } else {
+            biv.setImageDrawable(small != null ? small : c.getDrawable(R.drawable.ic_bell));
+            biv.setImageTintList(ColorStateList.valueOf(p.onAccent));
+            badge.addView(biv, new FrameLayout.LayoutParams(Ui.dp(10), Ui.dp(10), Gravity.CENTER));
+        }
+        wrap.addView(badge, new FrameLayout.LayoutParams(Ui.dp(16), Ui.dp(16), Gravity.BOTTOM | Gravity.END));
+        return wrap;
+    }
+
+    private Drawable conversationPhoto(Notification n) {
+        Bundle x = n.extras;
+        Parcelable[] msgs = x.getParcelableArray(Notification.EXTRA_MESSAGES, Parcelable.class);
+        if (msgs != null && msgs.length > 0) {
+            List<Notification.MessagingStyle.Message> ms = Notification.MessagingStyle.Message.getMessagesFromBundleArray(msgs);
+            for (int i = ms.size() - 1; i >= 0; i--) {
+                Person sender = ms.get(i).getSenderPerson();
+                if (sender != null && sender.getIcon() != null) {
+                    try {
+                        Drawable d = sender.getIcon().loadDrawable(c);
+                        if (d != null) {
+                            return d;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+        return largeIcon(c, n);
     }
 
     private static Drawable largeIcon(Context c, Notification n) {
@@ -239,37 +337,47 @@ final class NotifViews {
         }
     }
 
-    /** The whole card (single notification or a stack from one group). */
+    /** Builds a single card, a collapsed group card, or an expanded group with individually swipeable items. */
     View card(Group g, boolean locked) {
-        Widgets.SwipeCard sc = new Widgets.SwipeCard(c);
+        if (g.items.size() == 1) {
+            return wrapSingle(g.items.get(0), locked, 24, 24);
+        }
+        if (expanded.contains(g.key)) {
+            return expandedStack(g, locked);
+        }
+        return wrapCollapsedGroup(g, locked);
+    }
+
+    private Widgets.SwipeCard wrapSingle(Item it, boolean locked, float topR, float botR) {
+        Widgets.SwipeCard sc = new Widgets.SwipeCard(c, p);
+        boolean clearable = it.sbn.isClearable();
+        sc.dismissable = clearable;
+        sc.onSettings = () -> openSettings(it);
+        if (clearable) {
+            sc.onSnooze = () -> snooze(it.sbn, SNOOZE_1H);
+            sc.onDismiss = () -> cancelKeys(new String[]{it.sbn.getKey()});
+        }
+        sc.setContent(single(it, locked, topR, botR, sc));
+        return sc;
+    }
+
+    private Widgets.SwipeCard wrapCollapsedGroup(Group g, boolean locked) {
+        Widgets.SwipeCard sc = new Widgets.SwipeCard(c, p);
         boolean clearable = false;
         for (Item it : g.items) {
             clearable |= it.sbn.isClearable();
         }
         sc.dismissable = clearable;
-        sc.onDismiss = () -> {
-            NotifService ns = NotifService.instance;
-            if (ns != null) {
-                List<String> keys = new ArrayList<>();
-                for (Item it : g.items) {
-                    if (it.sbn.isClearable()) {
-                        keys.add(it.sbn.getKey());
-                    }
-                }
-                try {
-                    ns.cancelNotifications(keys.toArray(new String[0]));
-                } catch (Throwable t) {
-                    Log.w(Shell.TAG, "cancel", t);
-                }
-            }
-            sc.setVisibility(View.GONE);
-        };
-        View inner = g.items.size() == 1 ? single(g.items.get(0), locked) : stack(g, locked);
-        sc.addView(inner);
+        sc.onSettings = () -> openSettings(g.items.get(0));
+        if (clearable) {
+            sc.onSnooze = () -> snoozeGroup(g, SNOOZE_1H);
+            sc.onDismiss = () -> cancelGroup(g);
+        }
+        sc.setContent(collapsedStack(g, locked));
         return sc;
     }
 
-    private View single(Item it, boolean locked) {
+    private View single(Item it, boolean locked, float topR, float botR, Widgets.SwipeCard host) {
         StatusBarNotification s = it.sbn;
         Notification n = s.getNotification();
         boolean redact = it.redact;
@@ -279,18 +387,24 @@ final class NotifViews {
         Bundle x = n.extras;
         String key = s.getKey();
         boolean isExpanded = expanded.contains(key) && !redact;
+        boolean showGuts = gutsKeys.contains(key);
 
         LinearLayout card = Ui.column(c);
-        card.setBackground(Ui.ripple(p.card, 24, p.ripple));
-        card.setPadding(Ui.dp(16), Ui.dp(14), Ui.dp(12), Ui.dp(14));
+        card.setBackground(Ui.ripple(p.card, topR, botR, p.ripple));
+        card.setPadding(Ui.dp(16), Ui.dp(13), Ui.dp(12), Ui.dp(13));
 
         LinearLayout top = Ui.row(c);
         top.setGravity(Gravity.TOP);
-        top.addView(smallIcon(s), Ui.lp(Ui.dp(32), Ui.dp(32)));
+        boolean useConvAv = it.conversation && !redact && conversationPhoto(n) != null;
+        if (useConvAv) {
+            top.addView(conversationAvatar(it), Ui.lp(Ui.dp(38), Ui.dp(38)));
+        } else {
+            top.addView(smallIcon(s), Ui.lp(Ui.dp(32), Ui.dp(32)));
+        }
 
         LinearLayout col = Ui.column(c);
         LinearLayout.LayoutParams colLp = Ui.lp(0, Ui.WRAP, 1);
-        colLp.leftMargin = Ui.dp(14);
+        colLp.leftMargin = Ui.dp(useConvAv ? 12 : 14);
         top.addView(col, colLp);
 
         String header = appName(s.getPackageName()).toString();
@@ -348,7 +462,7 @@ final class NotifViews {
         if (title != null) {
             TextView t = Ui.line(c, 15, p.onCard, 500);
             t.setText(title);
-            col.addView(t, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(4), 0, 0));
+            col.addView(t, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(3), 0, 0));
         }
         if (!lines.isEmpty()) {
             for (CharSequence l : lines) {
@@ -356,14 +470,14 @@ final class NotifViews {
                 t.setText(l);
                 t.setMaxLines(isExpanded ? 4 : 1);
                 t.setEllipsize(TextUtils.TruncateAt.END);
-                col.addView(t, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(3), 0, 0));
+                col.addView(t, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(2), 0, 0));
             }
         } else if (text != null) {
             TextView t = Ui.text(c, 14, p.onCardVariant, 400);
             t.setText(text);
             t.setMaxLines(isExpanded ? 12 : 1);
             t.setEllipsize(TextUtils.TruncateAt.END);
-            col.addView(t, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(3), 0, 0));
+            col.addView(t, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(2), 0, 0));
         }
 
         int max = x.getInt(Notification.EXTRA_PROGRESS_MAX, 0);
@@ -377,7 +491,7 @@ final class NotifViews {
             col.addView(pb, Ui.lp(Ui.MATCH, Ui.dp(6), 0, Ui.dp(8), Ui.dp(4), 0));
         }
 
-        Drawable large = redact ? null : largeIcon(c, n);
+        Drawable large = (redact || useConvAv) ? null : largeIcon(c, n);
         if (large != null && !isExpandedPicture(x, isExpanded)) {
             ImageView li = new ImageView(c);
             li.setImageDrawable(large);
@@ -396,10 +510,11 @@ final class NotifViews {
             chev.setRotation(isExpanded ? 180 : 0);
             chev.setBackground(Ui.ripple(Ui.oval(Ui.alpha(p.onCard, 0.08f)), p.ripple));
             chev.setOnClickListener(v -> {
+                Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
                 if (!expanded.add(key)) {
                     expanded.remove(key);
                 }
-                shade.refreshNotifications();
+                shade.refreshNotifications(true);
             });
             LinearLayout.LayoutParams lp = Ui.lp(Ui.dp(32), Ui.dp(32));
             lp.leftMargin = Ui.dp(8);
@@ -407,7 +522,7 @@ final class NotifViews {
         }
         card.addView(top);
 
-        if (isExpanded) {
+        if (isExpanded && !showGuts) {
             Bitmap pic = null;
             try {
                 pic = x.getParcelable(Notification.EXTRA_PICTURE, Bitmap.class);
@@ -441,15 +556,79 @@ final class NotifViews {
             }
         }
 
+        if (showGuts) {
+            card.addView(inlineGuts(it, host), Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(10), 0, 0));
+        }
+
         final Notification fn = s.getNotification();
-        card.setOnClickListener(v -> open(s, fn.contentIntent, locked));
+        card.setOnClickListener(v -> {
+            if (gutsKeys.remove(key)) {
+                shade.refreshNotifications(true);
+                return;
+            }
+            open(s, fn.contentIntent, locked);
+        });
         card.setOnLongClickListener(v -> {
-            shade.startUnlocked(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, s.getPackageName())
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            Ui.haptic(v, HapticFeedbackConstants.LONG_PRESS);
+            if (!gutsKeys.add(key)) {
+                gutsKeys.remove(key);
+            }
+            shade.refreshNotifications(true);
             return true;
         });
         return card;
+    }
+
+    /** Inline Pixel-style notification controls revealed on long-press (Snooze / Settings / Done). */
+    private View inlineGuts(Item it, Widgets.SwipeCard host) {
+        LinearLayout box = Ui.column(c);
+        box.setPadding(Ui.dp(12), Ui.dp(10), Ui.dp(12), Ui.dp(10));
+        box.setBackground(Ui.rect(Ui.alpha(p.accent, 0.08f), 16));
+
+        NotificationChannel ch = it.rank != null ? it.rank.getChannel() : null;
+        String label = ch != null && !TextUtils.isEmpty(ch.getName())
+                ? appName(it.sbn.getPackageName()) + " • " + ch.getName()
+                : appName(it.sbn.getPackageName()).toString();
+        TextView info = Ui.line(c, 12.5f, p.onCardVariant, 500);
+        info.setText(label);
+        box.addView(info, Ui.lp(Ui.MATCH, Ui.WRAP, 0, 0, 0, Ui.dp(8)));
+
+        LinearLayout row = Ui.row(c);
+        if (it.sbn.isClearable()) {
+            row.addView(gutsBtn("Snooze 1h", false, v -> {
+                Ui.haptic(v, HapticFeedbackConstants.CONFIRM);
+                gutsKeys.remove(it.sbn.getKey());
+                host.animateCollapse(() -> snooze(it.sbn, SNOOZE_1H));
+            }), Ui.lp(Ui.WRAP, Ui.WRAP, 0, 0, Ui.dp(6), 0));
+            row.addView(gutsBtn("15m", false, v -> {
+                Ui.haptic(v, HapticFeedbackConstants.CONFIRM);
+                gutsKeys.remove(it.sbn.getKey());
+                host.animateCollapse(() -> snooze(it.sbn, SNOOZE_15M));
+            }), Ui.lp(Ui.WRAP, Ui.WRAP, 0, 0, Ui.dp(6), 0));
+        }
+        row.addView(gutsBtn("Settings", false, v -> {
+            Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
+            gutsKeys.remove(it.sbn.getKey());
+            openSettings(it);
+        }), Ui.lp(Ui.WRAP, Ui.WRAP, 0, 0, Ui.dp(6), 0));
+        row.addView(new View(c), Ui.lp(0, 1, 1));
+        row.addView(gutsBtn("Done", true, v -> {
+            Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
+            gutsKeys.remove(it.sbn.getKey());
+            shade.refreshNotifications(true);
+        }));
+        box.addView(row);
+        return box;
+    }
+
+    private TextView gutsBtn(String label, boolean primary, View.OnClickListener onClick) {
+        TextView tv = Ui.line(c, 12.5f, primary ? p.onAccent : p.onCard, 500);
+        tv.setText(label);
+        tv.setPadding(Ui.dp(12), Ui.dp(7), Ui.dp(12), Ui.dp(7));
+        tv.setBackground(Ui.ripple(primary ? p.accent : Ui.alpha(p.onCard, 0.08f), 16, p.ripple));
+        tv.setClickable(true);
+        tv.setOnClickListener(onClick);
+        return tv;
     }
 
     private static boolean isExpandedPicture(Bundle x, boolean expanded) {
@@ -502,6 +681,7 @@ final class NotifViews {
             }
             final RemoteInput fr = free;
             b.setOnClickListener(v -> {
+                Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
                 if (fr != null) {
                     if (locked) {
                         shade.unlockThen(() -> {
@@ -541,12 +721,13 @@ final class NotifViews {
             if (msg.isEmpty()) {
                 return;
             }
+            Ui.haptic(send, HapticFeedbackConstants.CONFIRM);
             Intent fill = new Intent();
             Bundle res = new Bundle();
             res.putCharSequence(ri.getResultKey(), msg);
             RemoteInput.addResultsToIntent(new RemoteInput[]{ri}, fill, res);
             RemoteInput.setResultsSource(fill, RemoteInput.SOURCE_FREE_FORM_INPUT);
-            sendBroadcastStyle(a.actionIntent, fill);
+            send(a.actionIntent, fill);
             et.setText("");
             et.setHint("Sent");
             c.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(et.getWindowToken(), 0);
@@ -564,14 +745,13 @@ final class NotifViews {
         et.postDelayed(() -> c.getSystemService(InputMethodManager.class).showSoftInput(et, 0), 100);
     }
 
-    /** A stack of notifications from one app group. */
-    private View stack(Group g, boolean locked) {
+    /** Collapsed stack of notifications from one app group. */
+    private View collapsedStack(Group g, boolean locked) {
         Item first = g.items.get(0);
         String key = g.key;
-        boolean isExpanded = expanded.contains(key);
         LinearLayout card = Ui.column(c);
         card.setBackground(Ui.rect(p.card, 24));
-        card.setPadding(Ui.dp(16), Ui.dp(14), Ui.dp(12), Ui.dp(8));
+        card.setPadding(Ui.dp(16), Ui.dp(13), Ui.dp(12), Ui.dp(8));
 
         LinearLayout top = Ui.row(c);
         top.addView(smallIcon(first.sbn), Ui.lp(Ui.dp(32), Ui.dp(32)));
@@ -582,25 +762,23 @@ final class NotifViews {
         top.addView(h, hl);
         ImageView chev = Ui.icon(c, R.drawable.ic_expand, p.onCard);
         chev.setPadding(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(6));
-        chev.setRotation(isExpanded ? 180 : 0);
         chev.setBackground(Ui.ripple(Ui.oval(Ui.alpha(p.onCard, 0.08f)), p.ripple));
         top.addView(chev, Ui.lp(Ui.dp(32), Ui.dp(32)));
-        Runnable toggle = () -> {
-            if (!expanded.add(key)) {
-                expanded.remove(key);
-            }
-            shade.refreshNotifications();
+        Runnable expand = () -> {
+            Ui.haptic(top, HapticFeedbackConstants.CLOCK_TICK);
+            expanded.add(key);
+            shade.refreshNotifications(true);
         };
-        chev.setOnClickListener(v -> toggle.run());
-        top.setOnClickListener(v -> toggle.run());
+        chev.setOnClickListener(v -> expand.run());
+        top.setOnClickListener(v -> expand.run());
         card.addView(top);
 
-        int shown = isExpanded ? g.items.size() : Math.min(2, g.items.size());
+        int shown = Math.min(2, g.items.size());
         for (int i = 0; i < shown; i++) {
             Item it = g.items.get(i);
             Notification n = it.sbn.getNotification();
             LinearLayout row = Ui.column(c);
-            row.setPadding(Ui.dp(46), Ui.dp(8), Ui.dp(8), Ui.dp(8));
+            row.setPadding(Ui.dp(46), Ui.dp(6), Ui.dp(8), Ui.dp(6));
             row.setBackground(Ui.ripple(Ui.rect(0, 12), p.ripple));
             CharSequence title;
             CharSequence text;
@@ -620,26 +798,118 @@ final class NotifViews {
             tr.addView(when);
             row.addView(tr);
             if (text != null) {
-                TextView tv = Ui.text(c, 14, p.onCardVariant, 400);
+                TextView tv = Ui.text(c, 13.5f, p.onCardVariant, 400);
                 tv.setText(text);
-                tv.setMaxLines(isExpanded ? 3 : 1);
+                tv.setMaxLines(1);
                 tv.setEllipsize(TextUtils.TruncateAt.END);
                 row.addView(tv, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(2), 0, 0));
             }
-            row.setOnClickListener(v -> open(it.sbn, n.contentIntent, locked));
+            row.setOnClickListener(v -> expand.run());
             card.addView(row);
         }
-        if (!isExpanded && g.items.size() > shown) {
+        if (g.items.size() > shown) {
             TextView more = Ui.line(c, 13, p.accent, 500);
             more.setText("+" + (g.items.size() - shown) + " more");
-            more.setPadding(Ui.dp(46), Ui.dp(4), 0, Ui.dp(8));
-            more.setOnClickListener(v -> toggle.run());
+            more.setPadding(Ui.dp(46), Ui.dp(4), 0, Ui.dp(6));
+            more.setOnClickListener(v -> expand.run());
             card.addView(more);
         }
         return card;
     }
 
+    /** Expanded group: collapsible header + individually swipeable, expandable child cards. */
+    private View expandedStack(Group g, boolean locked) {
+        Item first = g.items.get(0);
+        LinearLayout col = Ui.column(c);
+        col.setClipChildren(false);
+        col.setClipToPadding(false);
+
+        LinearLayout hdr = Ui.row(c);
+        hdr.setBackground(Ui.ripple(p.card, 24, 8, p.ripple));
+        hdr.setPadding(Ui.dp(16), Ui.dp(10), Ui.dp(12), Ui.dp(10));
+        hdr.addView(smallIcon(first.sbn), Ui.lp(Ui.dp(28), Ui.dp(28)));
+        TextView h = Ui.line(c, 13.5f, p.onCard, 500);
+        h.setText(appName(first.sbn.getPackageName()) + "  •  " + g.items.size());
+        LinearLayout.LayoutParams hl = Ui.lp(0, Ui.WRAP, 1);
+        hl.leftMargin = Ui.dp(12);
+        hdr.addView(h, hl);
+        ImageView chev = Ui.icon(c, R.drawable.ic_expand, p.onCard);
+        chev.setPadding(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(6));
+        chev.setRotation(180);
+        chev.setBackground(Ui.ripple(Ui.oval(Ui.alpha(p.onCard, 0.08f)), p.ripple));
+        hdr.addView(chev, Ui.lp(Ui.dp(32), Ui.dp(32)));
+        Runnable collapse = () -> {
+            Ui.haptic(hdr, HapticFeedbackConstants.CLOCK_TICK);
+            expanded.remove(g.key);
+            shade.refreshNotifications(true);
+        };
+        hdr.setOnClickListener(v -> collapse.run());
+        chev.setOnClickListener(v -> collapse.run());
+        col.addView(hdr, Ui.lp(Ui.MATCH, Ui.WRAP, 0, 0, 0, Ui.dp(3)));
+
+        for (int i = 0; i < g.items.size(); i++) {
+            boolean last = i == g.items.size() - 1;
+            View child = wrapSingle(g.items.get(i), locked, 8, last ? 24 : 8);
+            col.addView(child, Ui.lp(Ui.MATCH, Ui.WRAP, 0, 0, 0, last ? 0 : Ui.dp(3)));
+        }
+        return col;
+    }
+
     // ---- actions ---------------------------------------------------------------------------
+
+    private void cancelKeys(String[] keys) {
+        NotifService ns = NotifService.instance;
+        if (ns != null && keys.length > 0) {
+            try {
+                ns.cancelNotifications(keys);
+            } catch (Throwable t) {
+                Log.w(Shell.TAG, "cancel", t);
+            }
+        }
+    }
+
+    private void cancelGroup(Group g) {
+        List<String> keys = new ArrayList<>();
+        for (Item it : g.items) {
+            if (it.sbn.isClearable()) {
+                keys.add(it.sbn.getKey());
+            }
+        }
+        cancelKeys(keys.toArray(new String[0]));
+    }
+
+    private void snooze(StatusBarNotification s, long durationMs) {
+        NotifService ns = NotifService.instance;
+        if (ns != null) {
+            try {
+                ns.snoozeNotification(s.getKey(), durationMs);
+            } catch (Throwable t) {
+                Log.w(Shell.TAG, "snooze", t);
+            }
+        }
+    }
+
+    private void snoozeGroup(Group g, long durationMs) {
+        for (Item it : g.items) {
+            if (it.sbn.isClearable()) {
+                snooze(it.sbn, durationMs);
+            }
+        }
+    }
+
+    private void openSettings(Item it) {
+        NotificationChannel ch = it.rank != null ? it.rank.getChannel() : null;
+        Intent i;
+        if (ch != null && !TextUtils.isEmpty(ch.getId())) {
+            i = new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, it.sbn.getPackageName())
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, ch.getId());
+        } else {
+            i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, it.sbn.getPackageName());
+        }
+        shade.startUnlocked(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
 
     private void open(StatusBarNotification s, PendingIntent pi, boolean locked) {
         if (pi == null) {
@@ -672,9 +942,5 @@ final class NotifViews {
         } catch (Throwable t) {
             Log.w(Shell.TAG, "send failed", t);
         }
-    }
-
-    private void sendBroadcastStyle(PendingIntent pi, Intent fill) {
-        send(pi, fill);
     }
 }
