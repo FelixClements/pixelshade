@@ -9,6 +9,16 @@ media player) and blocks the ColorOS shade, so there is only ever one shade, inc
 > Developed and tested on a realme 14 5G (RMX5070) running ColorOS 16 / Android 16 with a locked bootloader.
 > Other ColorOS / Android 15+ devices may work but are untested.
 
+## Screenshots
+
+| Shade | Quick Settings | Lock screen | Dark theme |
+|:---:|:---:|:---:|:---:|
+| <img src="docs/screenshots/shade.png" width="200" alt="Shade with notifications"> | <img src="docs/screenshots/quick-settings.png" width="200" alt="Expanded Quick Settings"> | <img src="docs/screenshots/lock-screen.png" width="200" alt="Shade on the lock screen"> | <img src="docs/screenshots/dark-theme.png" width="200" alt="Quick Settings in dark theme"> |
+
+| More tiles | More tiles | Tile editor |
+|:---:|:---:|:---:|
+| <img src="docs/screenshots/tiles-2.png" width="200" alt="Hotspot, NFC, camera and mic access tiles"> | <img src="docs/screenshots/tiles-3.png" width="200" alt="Sound, Data Saver, Stay awake, Extra dim tiles"> | <img src="docs/screenshots/tile-editor.png" width="200" alt="Tile editor"> |
+
 ## Features
 
 - Pull down from the top edge anywhere, including the lock screen.
