@@ -580,7 +580,13 @@ final class Shade {
         power.setOnClickListener(v -> {
             Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
             closeNow();
-            svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG);
+            try {
+                svc.startActivity(new Intent("app.pixelpower.SHOW")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), NotifViews.balOptions());
+            } catch (Throwable t) {
+                Log.w(Shell.TAG, "pixelpower.SHOW", t);
+                svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG);
+            }
         });
         ImageView edit = Ui.iconButton(ctx, R.drawable.ic_edit, pal.onScrim, pal.tileOff, pal.ripple);
         edit.setContentDescription("Edit tiles");
