@@ -16,7 +16,6 @@ import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
-import android.view.animation.DecelerateInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -34,6 +33,12 @@ final class Widgets {
         final TextView secondary;
         final ImageView chevron;
         private final Pal p;
+        private boolean bound;
+        private boolean boundOn;
+        private int boundIcon;
+        private String boundLabel;
+        private String boundSecondary;
+        private boolean boundDetail;
 
         TileView(Context c, Pal p) {
             super(c);
@@ -62,20 +67,47 @@ final class Widgets {
         }
 
         void bind(Tiles.Tile t) {
+            boolean stateChanged = !bound || boundOn != t.on;
+            boolean iconChanged = !bound || boundIcon != t.icon;
+            boolean labelChanged = !bound || !java.util.Objects.equals(boundLabel, t.label);
+            boolean secChanged = !bound || !java.util.Objects.equals(boundSecondary, t.secondary);
+            boolean detailChanged = !bound || boundDetail != t.detail;
+            if (!stateChanged && !iconChanged && !labelChanged && !secChanged && !detailChanged) {
+                return;
+            }
+            bound = true;
+            boundOn = t.on;
+            boundIcon = t.icon;
+            boundLabel = t.label;
+            boundSecondary = t.secondary;
+            boundDetail = t.detail;
+
             int bg = t.on ? p.tileOn : p.tileOff;
             int fg = t.on ? p.tileOnFg : p.tileOffFg;
             int fg2 = t.on ? p.tileOnFg2 : p.tileOffFg2;
-            setBackground(Ui.ripple(bg, 20, Ui.alpha(fg, 0.18f)));
-            icon.setImageResource(t.icon);
-            icon.setImageTintList(ColorStateList.valueOf(fg));
-            label.setText(t.label);
-            label.setTextColor(fg);
-            secondary.setText(t.secondary);
-            secondary.setTextColor(fg2);
-            secondary.setVisibility(t.secondary == null ? GONE : VISIBLE);
-            chevron.setVisibility(t.detail ? VISIBLE : GONE);
-            chevron.setImageTintList(ColorStateList.valueOf(fg));
-            setContentDescription(t.secondary == null ? t.label : t.label + ", " + t.secondary);
+            if (stateChanged) {
+                setBackground(Ui.ripple(bg, 20, Ui.alpha(fg, 0.18f)));
+                icon.setImageTintList(ColorStateList.valueOf(fg));
+                label.setTextColor(fg);
+                secondary.setTextColor(fg2);
+                chevron.setImageTintList(ColorStateList.valueOf(fg));
+            }
+            if (iconChanged) {
+                icon.setImageResource(t.icon);
+            }
+            if (labelChanged) {
+                label.setText(t.label);
+            }
+            if (secChanged) {
+                secondary.setText(t.secondary);
+                secondary.setVisibility(t.secondary == null ? GONE : VISIBLE);
+            }
+            if (detailChanged) {
+                chevron.setVisibility(t.detail ? VISIBLE : GONE);
+            }
+            if (labelChanged || secChanged) {
+                setContentDescription(t.secondary == null ? t.label : t.label + ", " + t.secondary);
+            }
         }
     }
 
@@ -97,6 +129,7 @@ final class Widgets {
         private int startScroll;
         private boolean dragging;
         private VelocityTracker vt;
+        private ValueAnimator pageAnim;
         private final int slop;
         Runnable onPageChanged;
 
@@ -104,13 +137,6 @@ final class Widgets {
             super(c);
             setClipChildren(true);
             setClipToPadding(true);
-            setClipToOutline(true);
-            setOutlineProvider(new android.view.ViewOutlineProvider() {
-                @Override
-                public void getOutline(View view, android.graphics.Outline outline) {
-                    outline.setRect(0, 0, view.getWidth(), view.getHeight());
-                }
-            });
             slop = ViewConfiguration.get(c).getScaledTouchSlop();
         }
 
@@ -120,6 +146,10 @@ final class Widgets {
 
         int page() {
             return page;
+        }
+
+        private int stride() {
+            return getWidth() + gap;
         }
 
         void setRows(float r) {
@@ -152,17 +182,20 @@ final class Widgets {
         @Override
         protected void onLayout(boolean changed, int l, int t, int r, int b) {
             int w = r - l;
+            int s = w + gap;
             int colW = (w - gap * (COLS - 1)) / COLS;
             for (int i = 0; i < getChildCount(); i++) {
                 int pg = i / PER_PAGE;
                 int idx = i % PER_PAGE;
                 int row = idx / COLS;
                 int col = idx % COLS;
-                int x = pg * w + col * (colW + gap);
+                int x = pg * s + col * (colW + gap);
                 int y = row * (tileH + gap);
                 getChildAt(i).layout(x, y, x + colW, y + tileH);
             }
-            scrollTo(page * w, 0);
+            if (!dragging && (pageAnim == null || !pageAnim.isRunning())) {
+                scrollTo(page * s, 0);
+            }
         }
 
         @Override
@@ -172,19 +205,27 @@ final class Widgets {
             }
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    downX = e.getX();
-                    downY = e.getY();
-                    dragging = false;
+                    downX = e.getRawX();
+                    downY = e.getRawY();
+                    dragging = pageAnim != null && pageAnim.isRunning();
+                    if (pageAnim != null) {
+                        pageAnim.cancel();
+                    }
+                    startScroll = getScrollX();
                     startTracking(e);
+                    if (dragging) {
+                        getParent().requestDisallowInterceptTouchEvent(true);
+                        return true;
+                    }
                     break;
                 case MotionEvent.ACTION_MOVE:
                     track(e);
-                    float dx = e.getX() - downX;
-                    float dy = e.getY() - downY;
+                    float dx = e.getRawX() - downX;
+                    float dy = e.getRawY() - downY;
                     if (Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy)) {
                         dragging = true;
                         startScroll = getScrollX();
-                        downX = e.getX();
+                        downX = e.getRawX();
                         getParent().requestDisallowInterceptTouchEvent(true);
                         return true;
                     }
@@ -200,12 +241,15 @@ final class Widgets {
                 vt.recycle();
             }
             vt = VelocityTracker.obtain();
-            vt.addMovement(e);
+            track(e);
         }
 
         private void track(MotionEvent e) {
             if (vt != null) {
-                vt.addMovement(e);
+                MotionEvent copy = MotionEvent.obtain(e);
+                copy.setLocation(e.getRawX(), e.getRawY());
+                vt.addMovement(copy);
+                copy.recycle();
             }
         }
 
@@ -218,8 +262,12 @@ final class Widgets {
                     return false;
                 }
                 if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                    downX = e.getX();
-                    downY = e.getY();
+                    downX = e.getRawX();
+                    downY = e.getRawY();
+                    if (pageAnim != null) {
+                        pageAnim.cancel();
+                    }
+                    startScroll = getScrollX();
                     startTracking(e);
                     return true;
                 }
@@ -227,22 +275,23 @@ final class Widgets {
                     return true;
                 }
                 track(e);
-                float dx = e.getX() - downX;
-                float dy = e.getY() - downY;
+                float dx = e.getRawX() - downX;
+                float dy = e.getRawY() - downY;
                 if (Math.abs(dx) <= slop || Math.abs(dx) <= Math.abs(dy)) {
                     return true;
                 }
                 dragging = true;
                 startScroll = getScrollX();
-                downX = e.getX();
+                downX = e.getRawX();
                 getParent().requestDisallowInterceptTouchEvent(true);
             }
             track(e);
             int w = getWidth();
+            int s = stride();
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_MOVE: {
-                    int x = Math.round(startScroll - (e.getX() - downX));
-                    x = Math.max(-w / 6, Math.min((pages() - 1) * w + w / 6, x));
+                    int x = Math.round(startScroll - (e.getRawX() - downX));
+                    x = Math.max(-w / 6, Math.min((pages() - 1) * s + w / 6, x));
                     scrollTo(x, 0);
                     break;
                 }
@@ -252,13 +301,18 @@ final class Widgets {
                     if (vt != null) {
                         vt.computeCurrentVelocity(1000);
                         v = vt.getXVelocity();
+                        vt.recycle();
+                        vt = null;
                     }
-                    int target = Math.round(getScrollX() / (float) w);
+                    float pos = getScrollX() / (float) Math.max(1, s);
+                    int target;
                     if (Math.abs(v) > 800) {
-                        target = v < 0 ? page + 1 : page - 1;
+                        target = v < 0 ? (int) Math.floor(pos) + 1 : (int) Math.ceil(pos) - 1;
+                    } else {
+                        target = Math.round(pos);
                     }
-                    setPage(Math.max(0, Math.min(pages() - 1, target)), true);
                     dragging = false;
+                    setPage(Math.max(0, Math.min(pages() - 1, target)), true);
                     break;
                 }
                 default:
@@ -268,18 +322,40 @@ final class Widgets {
         }
 
         void setPage(int p, boolean animate) {
-            page = p;
-            int target = p * getWidth();
-            if (animate) {
+            int clamped = Math.max(0, Math.min(pages() - 1, p));
+            boolean changed = clamped != page;
+            page = clamped;
+            if (pageAnim != null) {
+                pageAnim.cancel();
+                pageAnim = null;
+            }
+            int target = clamped * stride();
+            if (animate && getWidth() > 0 && getScrollX() != target) {
                 ValueAnimator a = ValueAnimator.ofInt(getScrollX(), target);
                 a.setDuration(260);
-                a.setInterpolator(new DecelerateInterpolator(1.6f));
+                a.setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f));
                 a.addUpdateListener(an -> scrollTo((int) an.getAnimatedValue(), 0));
+                a.addListener(new AnimatorListenerAdapter() {
+                    @Override
+                    public void onAnimationEnd(Animator animation) {
+                        if (pageAnim == animation) {
+                            pageAnim = null;
+                        }
+                    }
+
+                    @Override
+                    public void onAnimationCancel(Animator animation) {
+                        if (pageAnim == animation) {
+                            pageAnim = null;
+                        }
+                    }
+                });
+                pageAnim = a;
                 a.start();
-            } else {
+            } else if (getWidth() > 0) {
                 scrollTo(target, 0);
             }
-            if (onPageChanged != null) {
+            if (changed && onPageChanged != null) {
                 onPageChanged.run();
             }
         }
@@ -447,7 +523,7 @@ final class Widgets {
             row.setVisibility(GONE);
             row.setAlpha(0f);
             if (onSettings != null) {
-                ImageView gear = Ui.iconButton(getContext(), R.drawable.ic_settings, pal.onScrim, pal.pill, pal.ripple);
+                ImageView gear = Ui.iconButton(getContext(), R.drawable.ic_settings, pal.onNotifSheet, pal.pill, pal.ripple);
                 gear.setContentDescription("Notification settings");
                 gear.setOnClickListener(v -> {
                     Ui.haptic(v, HapticFeedbackConstants.CLOCK_TICK);
@@ -457,7 +533,7 @@ final class Widgets {
                 row.addView(gear, Ui.lp(Ui.dp(42), Ui.dp(42), Ui.dp(4), 0, Ui.dp(4), 0));
             }
             if (onSnooze != null) {
-                ImageView snooze = Ui.iconButton(getContext(), R.drawable.ic_snooze, pal.onScrim, pal.pill, pal.ripple);
+                ImageView snooze = Ui.iconButton(getContext(), R.drawable.ic_snooze, pal.onNotifSheet, pal.pill, pal.ripple);
                 snooze.setContentDescription("Snooze notification");
                 snooze.setOnClickListener(v -> {
                     Ui.haptic(v, HapticFeedbackConstants.CONFIRM);

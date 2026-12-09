@@ -604,9 +604,12 @@ final class Shade {
         notifList = Ui.column(ctx);
         notifList.setClipChildren(false);
         notifList.setClipToPadding(false);
-        notifList.setPadding(Ui.dp(16), Ui.dp(12), Ui.dp(16), Ui.dp(36));
+        notifList.setBackground(Ui.rect(pal.notifSheet, 32, 0));
+        notifList.setPadding(Ui.dp(16), Ui.dp(16), Ui.dp(16), Ui.dp(36));
         notifList.setOnClickListener(v -> close());
-        scrollBody.addView(notifList, Ui.lp(Ui.MATCH, Ui.WRAP));
+        LinearLayout.LayoutParams notifLp = Ui.lp(Ui.MATCH, Ui.WRAP, 1);
+        notifLp.topMargin = Ui.dp(14);
+        scrollBody.addView(notifList, notifLp);
 
         scroll.addView(scrollBody, new FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP));
         content.addView(scroll, Ui.lp(Ui.MATCH, 0, 1));
@@ -800,14 +803,14 @@ final class Shade {
         int sy = scroll.getScrollY();
         notifList.removeAllViews();
         if (NotifService.instance == null) {
-            TextView t = Ui.text(ctx, 14, pal.onScrimVariant, 400);
+            TextView t = Ui.text(ctx, 14, pal.onNotifSheetVariant, 400);
             t.setText("Notification access is off for Pixel Shade.");
             t.setGravity(Gravity.CENTER);
             notifList.addView(t, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(24), 0, 0));
             return;
         }
         if (groups.isEmpty()) {
-            TextView t = Ui.text(ctx, 15, pal.onScrimVariant, 400);
+            TextView t = Ui.text(ctx, 15, pal.onNotifSheetVariant, 400);
             t.setText("No notifications");
             t.setGravity(Gravity.CENTER);
             notifList.addView(t, Ui.lp(Ui.MATCH, Ui.WRAP, 0, Ui.dp(28), 0, Ui.dp(16)));
@@ -915,11 +918,11 @@ final class Shade {
 
     private View sectionHeader(String title, Runnable onClear) {
         LinearLayout row = Ui.row(ctx);
-        TextView hd = Ui.line(ctx, 13.5f, pal.onScrim, 500);
+        TextView hd = Ui.line(ctx, 13.5f, pal.onNotifSheet, 500);
         hd.setText(title);
         row.addView(hd, Ui.lp(0, Ui.WRAP, 1));
         if (onClear != null) {
-            ImageView x = Ui.iconButton(ctx, R.drawable.ic_close, pal.onScrim, Ui.alpha(pal.onScrim, 0.10f), pal.ripple);
+            ImageView x = Ui.iconButton(ctx, R.drawable.ic_close, pal.onNotifSheet, Ui.alpha(pal.onNotifSheet, 0.10f), pal.ripple);
             x.setPadding(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(6));
             x.setContentDescription("Clear " + title.toLowerCase(Locale.ROOT) + " notifications");
             x.setOnClickListener(v -> {

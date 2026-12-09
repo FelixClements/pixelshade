@@ -100,6 +100,14 @@ final class Ui {
         return Color.argb(Math.round(Color.alpha(color) * a), Color.red(color), Color.green(color), Color.blue(color));
     }
 
+    static int blend(int a, int b, float t) {
+        int al = Math.round(Color.alpha(a) + (Color.alpha(b) - Color.alpha(a)) * t);
+        int r = Math.round(Color.red(a) + (Color.red(b) - Color.red(a)) * t);
+        int g = Math.round(Color.green(a) + (Color.green(b) - Color.green(a)) * t);
+        int bl = Math.round(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t);
+        return Color.argb(al, r, g, bl);
+    }
+
     static Typeface font(int weight) {
         return Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), weight, false);
     }

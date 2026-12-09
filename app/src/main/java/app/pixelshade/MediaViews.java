@@ -493,7 +493,7 @@ final class MediaViews {
                 int x = i * (w + gap);
                 v.layout(x, 0, x + w, v.getMeasuredHeight());
             }
-            if (anim == null || !anim.isRunning()) {
+            if (!dragging && (anim == null || !anim.isRunning())) {
                 page = getChildCount() == 0 ? 0 : Math.max(0, Math.min(getChildCount() - 1, page));
                 scrollTo(page * (w + gap), 0);
             }
