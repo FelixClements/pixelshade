@@ -20,8 +20,8 @@ android {
         applicationId = "app.pixelshade"
         minSdk = 35
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.5.2"
+        versionCode = 8
+        versionName = "0.5.3"
     }
 
     signingConfigs {
